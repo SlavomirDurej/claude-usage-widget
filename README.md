@@ -44,7 +44,7 @@ A beautiful, standalone desktop widget for **Windows, macOS, and Linux** that di
 
 - ⚙️ **Launch at startup** — Auto-start with Windows or macOS login
 - 📌 **Hide from taskbar** — Tray-only mode (requires tray stats)
-- 💾 **Show tray stats** — Dual system tray icons with live session/weekly percentages (Windows)
+- 💾 **Show tray stats** — Dual system tray icons with live session/weekly percentages (Windows; on Linux/GNOME a single icon with both values side by side)
 - 🪟 **Show taskbar stats** — Session and weekly usage on the taskbar icon, split left/right (Windows, off by default)
 - 🎨 **Theme selector** — Dark / Light / System
 - ⚠️ **Warning thresholds** — Configurable amber and red levels for usage bars
