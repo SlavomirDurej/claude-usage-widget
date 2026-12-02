@@ -46,7 +46,7 @@ Thank you for your interest in contributing! This guide will help you set up you
 - Minimize tucks away (taskbar/tray icon stays visible as the way back in, unless "Hide from taskbar" is on)
 - Close (X, Alt+F4, or "Close window") fully quits the app
 - Right-click tray icon shows menu, "Exit" fully quits
-- System tray usage indicators (dual icons on Windows)
+- System tray usage indicators (dual icons on Windows; one combined icon on Linux/GNOME)
 - Taskbar usage icon (Windows, opt-in — split session/weekly panels on the taskbar icon)
 - Progress bars animate smoothly
 - Timers count down correctly
@@ -129,6 +129,12 @@ Force specific percentages in `main.js` for testing:
 ```javascript
 const weeklyIcon = generatePercentageIcon(99, weeklyColor); // Test Red X
 ```
+
+### Test Tray Icon (Linux/GNOME)
+On GNOME (`XDG_CURRENT_DESKTOP` contains `GNOME`) there is only one tray icon (`SINGLE_TRAY_ICON` in `main.js`): a 46x16 image from `generateCombinedTrayIcon(sessionPercent, weeklyPercent, warnThreshold, dangerThreshold)`, weekly panel left, session panel right (same order as the Windows tray icons), same threshold colors and 99%+ X. Other Linux desktops keep the two Windows-style icons. Why: see the GNOME paragraph in the Issue #119 note below.
+
+- Keep the image at least 1.5x wider than tall: GNOME's AppIndicator extension then draws it at its real pixel size. A narrower image gets squeezed into the square 16px icon slot.
+- Electron writes tray images to `/tmp/org.chromium.Chromium.*/status_icon_N.png`, which is the file the extension actually loads; `file` on it confirms size and alpha.
 
 ### Test Taskbar Icon (Windows)
 Opt-in feature (Settings → "Show taskbar stats", off by default). Single icon on the main window's own taskbar button (`mainWindow.setIcon()`) — no second window, no separate AppUserModelID. Split into left (session) and right (weekly) panels with a divider between them.
@@ -272,6 +278,7 @@ Root-caused and fixed — see the full writeup in `STAGED_CHANGES.md` for how th
 - **If you're debugging something that looks similar but isn't fixed by this:** confirm you're actually testing on a *real* Linux/Wayland session, not X11 — the fix is gated to Wayland only (`process.env.XDG_SESSION_TYPE === 'wayland'`) and does nothing on X11, where this was never broken.
 - **`busctl --user introspect org.kde.StatusNotifierWatcher /StatusNotifierWatcher | grep -i registered`** is the fastest way to check ground truth on KDE — shows exactly which items are actually registered on the bus, independent of whether anything visually renders in the tray.
 - **Known gap, not yet fixed:** this was only verified against Electron 41.x (this app's current pinned range, `^41.10.1`). Ad hoc testing against Electron 43.4.1 showed the fix *not* working — zero tray items registered at all, worse than the original bug. **Do not bump the Electron dependency past 41.x without manually re-testing both system tray icons on a real Linux/Wayland session first** — this isn't caught by any automated check, and is exactly the kind of platform-specific regression that shipped unnoticed in v1.7.6 originally.
+- **GNOME renders that fallback badly — hence the single combined icon there.** With the Xwayland relaunch, the second `Tray()` becomes a legacy XEmbed icon. KDE's xembed-sni-proxy shows it fine, but GNOME's AppIndicator extension scales and crops the XEmbed window into a zoomed-in, blurry square, and the size it picks changes between runs (16x16 and 32x32 seen). Confirmed on GNOME Shell 50.1 with a bare two-tray Electron 41 test app: only one SNI item registered, the second icon showed up as an X11 window in the panel, and creating it 1.5s later didn't help. So on GNOME the app creates one tray with both values (`SINGLE_TRAY_ICON` in `main.js`); everywhere else it keeps two. To check what a desktop actually shows: `gdbus call --session --dest org.kde.StatusNotifierWatcher --object-path /StatusNotifierWatcher --method org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems` lists the real SNI items, and `xwininfo -root -tree | grep <app name>` shows XEmbed fallback windows (a small window with a top-bar y-coordinate is one).
 - **General approach if this resurfaces differently:** a real Linux VM (not a hand-layered hybrid — install the actual matching desktop-environment spin ISO, e.g. Fedora's real KDE Plasma spin, not a generic edition with the desktop package bolted on afterward) plus manually bisecting the Electron dependency version (hold app code fixed, only change `package.json`'s `electron` version, `rm -rf node_modules package-lock.json && npm install` between each) is what actually found the previous root cause. Reading the code alone did not — the regression was in Electron's own Linux tray backend, not this app's code.
 
 ### Windows Taskbar/AppUserModelID Icon Corruption (general)
