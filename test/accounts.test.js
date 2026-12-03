@@ -1,6 +1,32 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createAccounts } = require('../src/accounts');
+const { createAccounts, initials, defaultName } = require('../src/accounts');
+
+test('badge initials follow the word count', () => {
+  assert.equal(initials('work'), 'W');
+  assert.equal(initials('Side Project'), 'SP');
+  assert.equal(initials('john.q.smith'), 'JQ');
+  assert.equal(initials(''), '?');
+});
+
+test('suggested names drop email domains and organization suffixes', () => {
+  assert.equal(defaultName([{ name: "me@example.com's Organization" }], 'x'), 'me');
+  assert.equal(defaultName([{ name: 'Personal' }, { name: 'Acme', isTeam: true }], 'x'), 'Acme');
+  assert.equal(defaultName([], 'Account 2'), 'Account 2');
+  assert.equal(defaultName([{ name: 'A very long organization name indeed' }], 'x').length <= 20, true);
+});
+
+test('names are trimmed and a repeated login is detected', () => {
+  const { accounts } = setup({ organizationId: 'org1', sessionKey: 'k1' });
+  accounts.syncFromStore();
+  assert.equal(accounts.isDuplicate(['org1']), true);
+  assert.equal(accounts.isDuplicate(['org1', 'team']), false);
+  const added = accounts.add(accounts.createDraft(), { name: '  ', organizationId: 'org2',
+    organizations: [{ id: 'org2' }, { id: 'team' }], sessionKey: 'k2' });
+  assert.equal(added.name, 'Account 2');
+  assert.equal(accounts.isDuplicate(['team', 'org2']), true);
+  assert.equal(accounts.updateActive({ name: '  Work  ' }).name, 'Work');
+});
 
 function fakeStore(initial = {}) {
   const data = { ...initial };

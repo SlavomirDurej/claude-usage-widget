@@ -25,6 +25,16 @@
                 <div class="title">
                     <img src="../../assets/logo.png" alt="Logo" class="app-logo">
                     <span id="titleBarLabel">Claude Usage</span>
+                    <div class="account-bar" id="accountBar" hidden>
+                        <button class="account-toggle" id="accountToggle" title="Show account">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"/></svg>
+                        </button>
+                        <button class="account-button" id="accountButton" title="Switch account">
+                            <span class="account-badge" id="accountBadge"></span>
+                            <span class="account-name" id="accountName"></span>
+                            <span class="account-caret">▾</span>
+                        </button>
+                    </div>
                 </div>
                 <div class="controls">
                     <button class="control-btn settings-btn" id="settingsBtn" title="Settings">⚙️</button>
@@ -102,6 +112,24 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- Naming step, only when adding another account -->
+                    <div class="login-step3" id="loginStep3" style="display: none;">
+                        <div class="session-key-form">
+                            <div class="session-key-header">
+                                <h3>Name this account</h3>
+                            </div>
+                            <div class="session-key-input-row">
+                                <input type="text" id="accountNameInput" maxlength="20" spellcheck="false" autocomplete="off">
+                                <button class="connect-btn" id="accountNameBtn">Add</button>
+                            </div>
+                            <div class="session-key-footer">
+                                <p class="session-key-error" id="accountNameError"></p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <button class="back-step-btn cancel-add-btn" id="cancelAddBtn" style="display: none;">Cancel adding account</button>
                 </div>
             </div>
 
@@ -189,6 +217,7 @@
 
                 <div class="graph-section" id="graphSection" style="display: none;">
                     <canvas id="usageChart"></canvas>
+                    <div class="graph-empty" id="graphEmpty" hidden>No history yet</div>
                 </div>
 
 

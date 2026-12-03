@@ -23,6 +23,27 @@ function copyKey(from, account) {
   }
 }
 
+const NAME_MAX = 20;
+
+const cleanName = name => String(name || '').trim().slice(0, NAME_MAX).trim();
+
+// Badge text: one word gives one letter, two or more give the first two initials.
+function initials(name) {
+  const words = String(name || '').split(/[\s._-]+/).filter(Boolean);
+  return words.slice(0, 2).map(w => Array.from(w)[0].toUpperCase()).join('') || '?';
+}
+
+// Suggested account name from Claude's organization list. Personal organization
+// names often contain an email address; keep only the part before the "@" so a
+// full address never ends up in a screenshot.
+function defaultName(organizations, fallback) {
+  const org = organizations?.find(o => o.isTeam) || organizations?.[0];
+  const name = String(org?.name || '')
+    .replace(/['’]s (Individual )?Organi[sz]ation$/i, '')
+    .replace(/@.*$/, '');
+  return cleanName(name) || fallback;
+}
+
 function createAccounts({ store, makeId = randomUUID }) {
   const list = () => store.get('accounts', []);
 
@@ -81,11 +102,30 @@ function createAccounts({ store, makeId = randomUUID }) {
     return { id, partition: list().length ? `persist:account-${id}` : null };
   }
 
-  function add(draft, { name = '', organizationId, sessionKey, sessionKey_encrypted }) {
+  // Change details (name, organization list) of the active account.
+  function updateActive({ name, organizations }) {
+    const active = getActive();
+    if (!active) return null;
+    const updated = { ...active };
+    if (name !== undefined) updated.name = cleanName(name);
+    if (organizations?.length) updated.organizations = organizations;
+    store.set('accounts', list().map(a => (a.id === updated.id ? updated : a)));
+    return updated;
+  }
+
+  // True when a login returns exactly the organizations of a stored account.
+  function isDuplicate(organizationIds) {
+    const wanted = [...organizationIds].sort().join();
+    return list().some(a =>
+      (a.organizations?.map(o => o.id) || [a.organizationId]).sort().join() === wanted);
+  }
+
+  function add(draft, { name, organizations, organizationId, sessionKey, sessionKey_encrypted }) {
     syncFromStore();
     const all = list();
-    const account = { id: draft.id, name, color: nextColor(all), partition: draft.partition,
-      organizationId };
+    const account = { id: draft.id, name: cleanName(name) || `Account ${all.length + 1}`,
+      color: nextColor(all), partition: draft.partition, organizationId,
+      organizations: organizations || [] };
     copyKey({ sessionKey, sessionKey_encrypted }, account);
     store.set('accounts', [...all, account]);
     apply(account);
@@ -119,7 +159,8 @@ function createAccounts({ store, makeId = randomUUID }) {
     return null;
   }
 
-  return { list, getActive, activePartition, syncFromStore, createDraft, add, activate, removeActive };
+  return { list, getActive, activePartition, syncFromStore, createDraft, updateActive, isDuplicate,
+    add, activate, removeActive };
 }
 
-module.exports = { createAccounts, COLORS };
+module.exports = { createAccounts, initials, defaultName, COLORS, NAME_MAX };

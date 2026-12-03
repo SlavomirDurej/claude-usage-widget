@@ -49,7 +49,7 @@ const { normalizeUsageLimits, isSessionLimitRemoved } = require('./src/normalize
 const { recoverBounds, clearsVisibilityThreshold } = require('./src/window-bounds');
 const { detectActiveCreditSpend } = require('./src/detect-active-credit-spend');
 
-const { createAccounts } = require('./src/accounts');
+const { createAccounts, initials, defaultName } = require('./src/accounts');
 const { SessionStarter } = require('./src/session-starter');
 const { SessionStarterAPI } = require('./src/session-starter-api');
 const { sessionStarterRequest } = require('./src/session-starter-request');
@@ -1291,9 +1291,7 @@ function createTray(usageData = store.get('latestUsageData')) {
             if (Notification.isSupported()) new Notification({ title: 'Could not pause session starter', body: error.message }).show();
             return;
           }
-          const ses = sessionForPartition(accounts.activePartition());
-          accounts.removeActive();
-          await clearClaudeSession(ses);
+          if (await logOutActiveAccount()) return;
           if (mainWindow) {
             mainWindow.webContents.send('session-expired');
           }
@@ -1548,11 +1546,130 @@ ipcMain.handle('get-profile-name', () => profileName);
 ipcMain.handle('get-credentials', () => {
   return {
     sessionKey: getStoredSessionKey(),
-    organizationId: store.get('organizationId')
+    organizationId: store.get('organizationId'),
+    organizations: accounts.getActive()?.organizations
   };
 });
 
-ipcMain.handle('save-credentials', async (event, { sessionKey, organizationId }) => {
+// ── Accounts ────────────────────────────────────────────────
+// Set while a login for an additional account is in progress.
+let pendingAccount = null;
+
+const loginPartition = () => (pendingAccount ? pendingAccount.partition : accounts.activePartition());
+
+async function cancelPendingAccount() {
+  const draft = pendingAccount;
+  pendingAccount = null;
+  // Never clear the default jar here: it belongs to the first account.
+  if (draft?.partition) await clearClaudeSession(sessionForPartition(draft.partition));
+}
+
+// Rebuild the window for whichever account is now active. A reload resets every
+// per-account value in the renderer (usage, alerts, org list, history graph).
+async function showActiveAccount() {
+  const sessionKey = getStoredSessionKey();
+  if (sessionKey) await setSessionCookie(sessionKey);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+}
+
+function notifyScheduleBusy() {
+  if (Notification.isSupported()) {
+    new Notification({ title: 'Account not changed', body: 'A session starter operation is in progress. Please try again shortly.' }).show();
+  }
+}
+
+async function switchAccount(id) {
+  if (id === accounts.getActive()?.id) return;
+  if (sessionStarter.busy) return notifyScheduleBusy();
+  await cancelPendingAccount();
+  accounts.activate(id);
+  await showActiveAccount();
+}
+
+// Returns true when another account took over, false when none are left.
+async function logOutActiveAccount() {
+  await cancelPendingAccount();
+  const ses = sessionForPartition(accounts.activePartition());
+  const next = accounts.removeActive();
+  await clearClaudeSession(ses);
+  if (next) await showActiveAccount();
+  return !!next;
+}
+
+// The migrated first account has no name until Claude has been asked for one.
+async function nameActiveAccount() {
+  const active = accounts.getActive();
+  if (!active || active.name || !store.get('organizationId')) return;
+  try {
+    const data = await fetchViaWindow('https://claude.ai/api/organizations', { partition: active.partition });
+    const organizations = chatOrganizations(data);
+    if (organizations.length && accounts.getActive()?.id === active.id) {
+      accounts.updateActive({ name: defaultName(organizations, 'Account 1'), organizations });
+    }
+  } catch (error) {
+    debugLog('Could not look up an account name:', error.message.split(':')[0]);
+  }
+}
+
+function accountSummary() {
+  const activeId = accounts.getActive()?.id;
+  return {
+    open: store.get('accountBarOpen', false),
+    accounts: accounts.list().map((a, i) => {
+      const name = a.name || `Account ${i + 1}`;
+      return { id: a.id, name, initials: initials(name), color: a.color, active: a.id === activeId };
+    })
+  };
+}
+
+ipcMain.handle('get-account-summary', async () => {
+  await nameActiveAccount();
+  return accountSummary();
+});
+
+ipcMain.handle('set-account-bar-open', (event, open) => {
+  store.set('accountBarOpen', !!open);
+});
+
+// A native menu can extend past the small widget window.
+ipcMain.on('show-account-menu', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const items = accountSummary().accounts.map(a => ({
+    label: a.name.replace(/&/g, '&&'),
+    type: 'checkbox',
+    checked: a.active,
+    click: () => switchAccount(a.id).catch(error => console.error('Account switch failed:', error.message))
+  }));
+  Menu.buildFromTemplate([
+    ...items,
+    { type: 'separator' },
+    { label: 'Add account…', click: () => mainWindow.webContents.send('add-account-requested') }
+  ]).popup({ window: mainWindow });
+});
+
+ipcMain.handle('begin-add-account', async () => {
+  await cancelPendingAccount();
+  accounts.syncFromStore();
+  pendingAccount = accounts.createDraft();
+});
+
+ipcMain.handle('cancel-add-account', async () => {
+  await cancelPendingAccount();
+  await showActiveAccount();
+});
+
+ipcMain.handle('confirm-add-account', async (event, { name, sessionKey, organizationId, organizations }) => {
+  if (!pendingAccount) throw new Error('No account is being added.');
+  if (sessionStarter.busy) throw new Error('A session starter operation is in progress. Please try again shortly.');
+  const key = safeStorage.isEncryptionAvailable()
+    ? { sessionKey_encrypted: safeStorage.encryptString(sessionKey).toString('base64') }
+    : { sessionKey };
+  accounts.add(pendingAccount, { name, organizationId, organizations, ...key });
+  pendingAccount = null;
+  await showActiveAccount();
+});
+
+ipcMain.handle('save-credentials', async (event, { sessionKey, organizationId, organizations }) => {
   if (store.get('organizationId') && organizationId !== store.get('organizationId')) {
     await sessionStarter.disableForAccountChange();
   }
@@ -1569,6 +1686,11 @@ ipcMain.handle('save-credentials', async (event, { sessionKey, organizationId })
     store.set('organizationId', organizationId);
   }
   accounts.syncFromStore();
+  accounts.updateActive({ organizations });
+  const active = accounts.getActive();
+  if (active && !active.name && organizations?.length) {
+    accounts.updateActive({ name: defaultName(organizations, 'Account 1') });
+  }
   // Also set cookie in Electron session for window-based fetching
   await setSessionCookie(sessionKey);
   return true;
@@ -1576,16 +1698,21 @@ ipcMain.handle('save-credentials', async (event, { sessionKey, organizationId })
 
 ipcMain.handle('delete-credentials', async () => {
   await sessionStarter.disableForAccountChange();
-  const ses = sessionForPartition(accounts.activePartition());
-  accounts.removeActive();
-  await clearClaudeSession(ses);
-  return true;
+  return { switched: await logOutActiveAccount() };
 });
+
+// Organizations usable by the widget, from /api/organizations.
+function chatOrganizations(data) {
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter(org => org.capabilities && org.capabilities.includes('chat'))
+    .map(org => ({ id: org.uuid || org.id, name: org.name, isTeam: org.raven_type === 'team' }));
+}
 
 // Validate a sessionKey by fetching org ID via hidden BrowserWindow
 ipcMain.handle('validate-session-key', async (event, sessionKey) => {
   debugLog(`Validating session key (length: ${sessionKey ? sessionKey.length : 0})`);
-  const partition = accounts.activePartition();
+  const partition = loginPartition();
   try {
     // Set the cookie in Electron's session first
     await setSessionCookie(sessionKey, partition);
@@ -1609,14 +1736,16 @@ ipcMain.handle('validate-session-key', async (event, sessionKey) => {
       
       debugLog(`Session key validated, found ${chatOrgs.length} chat org(s), default org ID:`, orgId);
       
-      return { 
-        success: true, 
+      const organizations = chatOrganizations(data);
+      if (pendingAccount && accounts.isDuplicate(organizations.map(o => o.id))) {
+        return { success: false, error: 'That account is already added.' };
+      }
+
+      return {
+        success: true,
         organizationId: orgId,
-        organizations: chatOrgs.map(org => ({
-          id: org.uuid || org.id,
-          name: org.name,
-          isTeam: org.raven_type === 'team'
-        }))
+        organizations,
+        suggestedName: defaultName(organizations, `Account ${accounts.list().length + 1}`)
       };
     }
 
@@ -1902,7 +2031,7 @@ ipcMain.handle('save-settings', async (event, settings) => {
 // providers) to prevent phishing attacks. Popup windows are blocked. Current
 // URL is displayed in the window title bar for transparency.
 ipcMain.handle('detect-session-key', async () => {
-  const partition = accounts.activePartition();
+  const partition = loginPartition();
   const loginSession = sessionForPartition(partition);
 
   // Clear any leftover sessionKey cookie
