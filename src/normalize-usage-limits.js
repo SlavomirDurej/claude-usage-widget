@@ -42,4 +42,26 @@ function normalizeUsageLimits(data) {
   return data;
 }
 
-module.exports = { normalizeUsageLimits, scopedFieldKey };
+/**
+ * True when the account has no 5-hour session limit at all (claude.ai removed
+ * it for Ultra, formerly Max 20x — upstream issue #137). Such accounts get
+ * `five_hour: null` and no `session` entry in the `limits` array, which
+ * otherwise lists every limit on the plan whether or not it's active.
+ *
+ * `five_hour: null` alone is NOT enough: older payloads without a `limits`
+ * array used it for an idle session window. Those keep the legacy behavior
+ * (Session row shown at 0%), so this only returns true when the `limits` array
+ * is present and positively lacks the session entry.
+ *
+ * The renderer can't require() this module; refreshSessionVisibility() in
+ * src/renderer/app.js inlines the same rule — keep the two in sync.
+ *
+ * @param {Object} data - Raw or normalized usage payload.
+ * @returns {boolean}
+ */
+function isSessionLimitRemoved(data) {
+  if (!data || data.five_hour != null || !Array.isArray(data.limits)) return false;
+  return !data.limits.some((limit) => limit && (limit.kind === 'session' || limit.group === 'session'));
+}
+
+module.exports = { normalizeUsageLimits, scopedFieldKey, isSessionLimitRemoved };

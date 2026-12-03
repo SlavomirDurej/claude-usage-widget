@@ -218,3 +218,14 @@ test('HTTP 400 in verification after successful completion cannot be re-armed', 
   f.advance(new Date(2026, 8, 21, 6, 5)); await f.service.tick();
   assert.deepEqual(f.calls, ['ping']);
 });
+test('account without a 5-hour limit is skipped without a model call', async () => {
+  const f = fixture(); await f.service.save(local);
+  f.api.usage = async () => ({ five_hour: null, limits: [{ kind: 'weekly_all', group: 'weekly', percent: 52 }] });
+  f.advance(new Date(2026, 8, 21, 6)); await f.service.tick();
+  assert.deepEqual(f.calls, []);
+  assert.match(f.service.snapshot().status, /no 5-hour session limit/);
+  // An idle window on a plan that still has the limit keeps pinging.
+  f.api.usage = async () => ({ five_hour: null, limits: [{ kind: 'session', group: 'session', percent: 0, resets_at: null }] });
+  f.advance(new Date(2026, 8, 22, 6)); await f.service.tick();
+  assert.deepEqual(f.calls, ['ping']);
+});

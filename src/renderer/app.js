@@ -14,6 +14,7 @@ let appInitializing = true;  // suppresses _saveViewState during startup restore
 let isFetching = false;       // in-flight guard — prevents overlapping fetchUsageData calls
 const UPDATE_INTERVAL = 5 * 60 * 1000; // 5 minutes
 const WIDGET_HEIGHT_COLLAPSED = 155;
+const SESSION_ROW_HEIGHT = 34; // .usage-section height(32) + margin-bottom(2)
 const WIDGET_ROW_HEIGHT = 30;
 const GRAPH_HEIGHT = 232;
 
@@ -55,6 +56,8 @@ const elements = {
     minimizeBtn: document.getElementById('minimizeBtn'),
     closeBtn: document.getElementById('closeBtn'),
 
+    sessionSection: document.getElementById('sessionSection'),
+    usedColumnHeader: document.getElementById('usedColumnHeader'),
     sessionPercentage: document.getElementById('sessionPercentage'),
     sessionProgress: document.getElementById('sessionProgress'),
     sessionTimer: document.getElementById('sessionTimer'),
@@ -110,6 +113,7 @@ const elements = {
     compactContent: document.getElementById('compactContent'),
     compactCollapseBtn: document.getElementById('compactCollapseBtn'),
     compactExpandBtn: document.getElementById('compactExpandBtn'),
+    compactSessionRow: document.getElementById('compactSessionRow'),
     compactSessionFill: document.getElementById('compactSessionFill'),
     compactSessionPct: document.getElementById('compactSessionPct'),
     compactWeeklyFill: document.getElementById('compactWeeklyFill'),
@@ -970,7 +974,8 @@ function resizeWidget(bannerVisible) {
         expandedOffset = EXPAND_OVERHEAD + childrenHeight;
     }
     const graphOffset = graphVisible ? GRAPH_HEIGHT : 0;
-    const totalHeight = WIDGET_HEIGHT_COLLAPSED + expandedOffset + graphOffset + bannerOffset;
+    const sessionOffset = isSessionLimitRemoved(latestUsageData) ? SESSION_ROW_HEIGHT : 0;
+    const totalHeight = WIDGET_HEIGHT_COLLAPSED - sessionOffset + expandedOffset + graphOffset + bannerOffset;
     // setContentSize (behind resizeWindow, main.js) is a native Electron
     // binding requiring integer pixels. getBoundingClientRect().height above
     // returns sub-pixel floats, which setContentSize rejects outright with a
@@ -1001,8 +1006,29 @@ function normalizeUsageData(data) {
     return data;
 }
 
+// Same rule as isSessionLimitRemoved() in src/normalize-usage-limits.js (the
+// renderer can't require() it) — keep the two in sync. True only when the
+// account has no 5-hour limit at all (Ultra): five_hour is null AND the
+// `limits` array has no session entry. A bare `five_hour: null` without a
+// `limits` array is the legacy idle-window shape and keeps the Session row.
+function isSessionLimitRemoved(data) {
+    if (!data || data.five_hour != null || !Array.isArray(data.limits)) return false;
+    return !data.limits.some((limit) => limit && (limit.kind === 'session' || limit.group === 'session'));
+}
+
+// Hide the Current Session row (normal + compact) for accounts without a
+// 5-hour limit, instead of showing a permanent 0% with no reset time.
+// Height adjustments live in resizeWidget() and main.js getCompactHeight().
+function applySessionVisibility(data) {
+    const removed = isSessionLimitRemoved(data);
+    elements.sessionSection.style.display = removed ? 'none' : '';
+    elements.compactSessionRow.style.display = removed ? 'none' : '';
+    elements.usedColumnHeader.textContent = removed ? 'Used' : 'Session Used';
+}
+
 function updateUI(data) {
     latestUsageData = normalizeUsageData(data);
+    applySessionVisibility(latestUsageData);
 
     showMainContent();
     buildExtraRows(data);
@@ -1638,8 +1664,12 @@ function renderChart(history) {
     const showDesign = isExpanded && !!latestUsageData?.seven_day_omelette;
     const showOAuthApps = isExpanded && !!latestUsageData?.seven_day_oauth_apps;
     const showExtraUsage = isExpanded && !!latestUsageData?.extra_usage;
+    // No 5-hour limit on this account: drop the Session line (it would be a
+    // flat 0, or stale pre-removal history).
+    const showSession = !isSessionLimitRemoved(latestUsageData);
     const allValues = history.flatMap((entry) => {
-        const values = [entry.session, entry.weekly];
+        const values = [entry.weekly];
+        if (showSession) values.push(entry.session);
         if (showSonnet) values.push(entry.sonnet || 0);
         if (showOpus) values.push(entry.opus || 0);
         if (showFable) values.push(entry.fable || 0);
@@ -1652,7 +1682,7 @@ function renderChart(history) {
     const yMax = Math.max(10, Math.ceil(Math.max(...allValues) / 10) * 10);
 
     const datasets = [
-        {
+        showSession && {
             label: 'Session',
             data: history.map((entry) => ({ x: entry.timestamp, y: entry.session })),
             borderColor: '#8b5cf6',
@@ -1674,7 +1704,7 @@ function renderChart(history) {
             pointHoverRadius: 3,
             pointHitRadius: 10
         }
-    ];
+    ].filter(Boolean);
 
     if (showSonnet) {
         const sonnetData = history.map((entry) => entry.sonnet || 0);
@@ -2087,10 +2117,20 @@ const STARTER_CAPTION = {
     local: 'Runs on this PC while the widget is open.',
     cloud: 'Runs on Anthropic\u2019s servers, even when this PC is off.'
 };
+// Shown instead of STARTER_CAPTION when the account has no 5-hour limit
+// (Ultra). Local runs skip themselves (src/session-starter.js); a cloud
+// routine runs on Anthropic's servers and can't check, so it just spends
+// allowance until the user turns it off.
+const STARTER_NO_LIMIT_CAPTION = {
+    local: 'This account has no 5-hour session limit, so scheduled starts are skipped.',
+    cloud: 'This account has no 5-hour session limit. A cloud routine only uses allowance here, so turn it off.'
+};
 function updateStarterDetails() {
     const { mode } = starterConfigFromUI();
     document.getElementById('sessionStartInfo').title = STARTER_HELP[mode].join('\n');
-    document.getElementById('sessionStartCaption').textContent = STARTER_CAPTION[mode];
+    document.getElementById('sessionStartCaption').textContent = isSessionLimitRemoved(latestUsageData)
+        ? STARTER_NO_LIMIT_CAPTION[mode]
+        : STARTER_CAPTION[mode];
     resizeSettingsPanel();
 }
 function renderStarterStatus(snapshot) {

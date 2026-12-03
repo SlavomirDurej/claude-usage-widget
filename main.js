@@ -45,7 +45,7 @@ const path = require('path');
 const https = require('https');
 const Store = require('electron-store');
 const { fetchViaWindow, fetchMultipleViaWindow } = require('./src/fetch-via-window');
-const { normalizeUsageLimits } = require('./src/normalize-usage-limits');
+const { normalizeUsageLimits, isSessionLimitRemoved } = require('./src/normalize-usage-limits');
 const { recoverBounds, clearsVisibilityThreshold } = require('./src/window-bounds');
 const { detectActiveCreditSpend } = require('./src/detect-active-credit-spend');
 
@@ -347,10 +347,13 @@ const HISTORY_RETENTION_DAYS = 8;
 // when the user has toggled the spend row open (settings.compactSpendOpen),
 // and by the banner height when an update is available (updateBannerVisible,
 // set by the check-for-update handler below — compact mode has no separate
-// update-check path of its own, it shares this one).
+// update-check path of its own, it shares this one). Shrinks by one row when
+// the account has no 5-hour session limit (Ultra) — the renderer hides the
+// compact Session row in that case.
 function getCompactHeight() {
   const data = store.get('latestUsageData');
   let height = COMPACT_HEIGHT + COMPACT_CHEVRON_HEIGHT;
+  if (isSessionLimitRemoved(data)) height -= COMPACT_ROW_HEIGHT;
   if (data?.seven_day_fable) height += COMPACT_ROW_HEIGHT;
   if (store.get('settings.compactSpendOpen', false)) height += COMPACT_ROW_HEIGHT;
   if (store.get('updateBannerVisible', false)) height += COMPACT_BANNER_HEIGHT;
@@ -1095,9 +1098,10 @@ function drawTaskbarPanel(buffer, size, panelX, panelWidth, percent, bgColor) {
  * @param {number} weeklyPercent - 7-day usage percentage
  * @param {number} warnThreshold - Percentage at which panels turn amber
  * @param {number} dangerThreshold - Percentage at which panels turn red
+ * @param {boolean} [weeklyOnly] - No 5-hour session limit (Ultra): weekly fills the whole icon
  * @returns {NativeImage} Generated taskbar icon
  */
-function generateTaskbarIcon(sessionPercent, weeklyPercent, warnThreshold, dangerThreshold) {
+function generateTaskbarIcon(sessionPercent, weeklyPercent, warnThreshold, dangerThreshold, weeklyOnly = false) {
   const size = TASKBAR_ICON_SIZE;
   const panelWidth = size / 2;
   const buffer = Buffer.alloc(size * size * 4);
@@ -1109,6 +1113,11 @@ function generateTaskbarIcon(sessionPercent, weeklyPercent, warnThreshold, dange
   const weeklyColor = weeklyPercent >= 99
     ? maxedColor
     : getBackgroundColor(weeklyPercent, false, warnThreshold, dangerThreshold);
+
+  if (weeklyOnly) {
+    drawTaskbarPanel(buffer, size, 0, size, weeklyPercent, weeklyColor);
+    return nativeImage.createFromBuffer(buffer, { width: size, height: size });
+  }
 
   drawTaskbarPanel(buffer, size, 0, panelWidth, sessionPercent, sessionColor);
   drawTaskbarPanel(buffer, size, panelWidth, panelWidth, weeklyPercent, weeklyColor);
@@ -1175,17 +1184,19 @@ function updateTaskbarIcon(usageData) {
   const dangerThreshold = store.get('settings.dangerThreshold', 90);
   const sessionPercent = usageData?.five_hour?.utilization || 0;
   const weeklyPercent = usageData?.seven_day?.utilization || 0;
+  const weeklyOnly = isSessionLimitRemoved(usageData);
 
   // Thresholds affect the drawn color, so they're part of the key too -
   // otherwise a threshold change with unchanged percentages would be missed.
-  const iconKey = `${sessionPercent}|${weeklyPercent}|${warnThreshold}|${dangerThreshold}`;
+  // Same for the weekly-only layout (account lost its 5-hour limit).
+  const iconKey = `${weeklyOnly ? 'weekly-only' : sessionPercent}|${weeklyPercent}|${warnThreshold}|${dangerThreshold}`;
   if (iconKey === currentTaskbarIconKey) {
     logger.debugLog(`Skipping taskbar icon redraw, unchanged: ${iconKey}`);
     return;
   }
 
   try {
-    mainWindow.setIcon(generateTaskbarIcon(sessionPercent, weeklyPercent, warnThreshold, dangerThreshold));
+    mainWindow.setIcon(generateTaskbarIcon(sessionPercent, weeklyPercent, warnThreshold, dangerThreshold, weeklyOnly));
     logger.debugLog(`Redrew taskbar icon: ${currentTaskbarIconKey ?? '(none)'} -> ${iconKey}`);
     currentTaskbarIconKey = iconKey;
   } catch (error) {
@@ -1194,31 +1205,42 @@ function updateTaskbarIcon(usageData) {
   }
 }
 
-function createTray() {
+function getStaticTrayIconPath() {
+  return path.join(__dirname, process.platform === 'darwin' ? 'assets/tray-icon-mac.png' : process.platform === 'linux' ? 'assets/tray-icon-linux.png' : 'assets/tray-icon.png');
+}
+
+function createTray(usageData = store.get('latestUsageData')) {
   // Respect the tray stats setting even when createTray is called from generic refresh paths.
   if (!store.get('settings.showTrayStats', false)) {
     destroyTrayIcons();
     return;
   }
 
-  // Rebuild from a clean state if only one of the two stats tray icons survived.
-  const hasSessionTray = sessionTray && !sessionTray.isDestroyed();
-  const hasWeeklyTray = weeklyTray && !weeklyTray.isDestroyed();
-  if (hasSessionTray && hasWeeklyTray) return;
+  // Accounts without a 5-hour limit (Ultra) get the weekly icon only; a
+  // session icon there would be a permanent 0 with nothing to show.
+  const wantSessionTray = !isSessionLimitRemoved(usageData);
+
+  // Rebuild from a clean state if the live icons don't match the wanted set
+  // (one of the two survived, or the account gained/lost its 5-hour limit).
+  const hasSessionTray = !!sessionTray && !sessionTray.isDestroyed();
+  const hasWeeklyTray = !!weeklyTray && !weeklyTray.isDestroyed();
+  if (hasWeeklyTray && hasSessionTray === wantSessionTray) return;
   if (hasSessionTray || hasWeeklyTray) destroyTrayIcons();
 
   try {
-    const staticIconPath = path.join(__dirname, process.platform === 'darwin' ? 'assets/tray-icon-mac.png' : process.platform === 'linux' ? 'assets/tray-icon-linux.png' : 'assets/tray-icon.png');
+    const staticIconPath = getStaticTrayIconPath();
     
     // Create Weekly tray icon FIRST (left position, blue)
     weeklyTray = new Tray(staticIconPath);
     weeklyTray.setToolTip(profileName ? `Weekly Usage — ${profileName}` : 'Weekly Usage');
 
     // Create Session tray icon SECOND (right position, purple)
-    sessionTray = new Tray(staticIconPath);
-    sessionTray.setToolTip(profileName ? `Session Usage — ${profileName}` : 'Session Usage');
+    if (wantSessionTray) {
+      sessionTray = new Tray(staticIconPath);
+      sessionTray.setToolTip(profileName ? `Session Usage — ${profileName}` : 'Session Usage');
+    }
 
-    logger.log('Tray created (session + weekly icons)');
+    logger.log(wantSessionTray ? 'Tray created (session + weekly icons)' : 'Tray created (weekly icon only, no 5-hour limit)');
 
     const contextMenu = Menu.buildFromTemplate([
       {
@@ -1279,7 +1301,7 @@ function createTray() {
       }
     ]);
 
-    sessionTray.setContextMenu(contextMenu);
+    if (sessionTray) sessionTray.setContextMenu(contextMenu);
     weeklyTray.setContextMenu(contextMenu);
 
     // Click handlers - swapped order
@@ -1291,13 +1313,15 @@ function createTray() {
       }
     });
     
-        sessionTray.on('click', () => {
-      if (isMainWindowShownOnScreen()) {
-        mainWindow.hide();
-      } else {
-        showMainWindowSmart();
-      }
-    });
+    if (sessionTray) {
+      sessionTray.on('click', () => {
+        if (isMainWindowShownOnScreen()) {
+          mainWindow.hide();
+        } else {
+          showMainWindowSmart();
+        }
+      });
+    }
   } catch (error) {
     console.error('Failed to create tray:', error);
     logger.debugLog(`Failed to create tray: ${error.message}`);
@@ -1398,9 +1422,12 @@ function updateTrayIcon(usageData) {
     return;
   }
 
-  // Recreate tray icons if they were destroyed
-  if (!sessionTray || sessionTray.isDestroyed() || !weeklyTray || weeklyTray.isDestroyed()) {
-    createTray();
+  // Recreate tray icons if they were destroyed, or if the account gained or
+  // lost its 5-hour limit (createTray() leaves the session icon out then).
+  const wantSessionTray = !isSessionLimitRemoved(usageData);
+  const hasLiveSessionTray = !!sessionTray && !sessionTray.isDestroyed();
+  if (!weeklyTray || weeklyTray.isDestroyed() || hasLiveSessionTray !== wantSessionTray) {
+    createTray(usageData);
   }
 
   if ((!sessionTray || sessionTray.isDestroyed()) && (!weeklyTray || weeklyTray.isDestroyed())) return;
@@ -1435,6 +1462,10 @@ function updateTrayIcon(usageData) {
       weeklyTray.setToolTip(weeklyTooltip);
     }
     
+    // No 5-hour limit on this account (Ultra): createTray() didn't create a
+    // session icon, so there's nothing to draw.
+    if (!wantSessionTray) return;
+
     // Generate Session icon (purple background) - RIGHT position
     let sessionIcon;
     if (sessionPercent >= 99) {

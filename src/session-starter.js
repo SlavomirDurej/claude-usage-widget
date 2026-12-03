@@ -1,5 +1,6 @@
 const { randomUUID } = require('crypto');
 const { MODELS } = require('./session-starter-api');
+const { isSessionLimitRemoved } = require('./normalize-usage-limits');
 
 const DEFAULTS = { enabled: false, mode: 'local', time: '06:00', model: MODELS[0] };
 const GRACE_MS = 5 * 60 * 1000;
@@ -204,7 +205,11 @@ class SessionStarter {
       if (!Object.prototype.hasOwnProperty.call(usage || {}, 'five_hour')) throw new Error('Usage response has no session counter. No prompt sent.');
       if (this.now() - due > GRACE_MS) throw new Error('The scheduled start is now more than five minutes late. No prompt sent.');
       const reset = Date.parse(usage.five_hour?.resets_at);
-      if (Number.isFinite(reset) && reset > now.getTime()) {
+      if (isSessionLimitRemoved(usage)) {
+        // Ultra (and any plan claude.ai moves off 5-hour windows) has nothing to start.
+        state.attemptResult = 'skipped';
+        state.status = 'Skipped: this account has no 5-hour session limit, so there is no session to start. No prompt sent.';
+      } else if (Number.isFinite(reset) && reset > now.getTime()) {
         state.attemptResult = 'skipped';
         state.status = 'Skipped: a session window is already active.';
       } else {

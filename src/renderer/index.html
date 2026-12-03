@@ -124,14 +124,14 @@
                 <!-- Column Headers -->
                 <div class="usage-headers">
                     <span></span>
-                    <span class="col-header col-header-center">Session Used</span>
+                    <span class="col-header col-header-center" id="usedColumnHeader">Session Used</span>
                     <span class="col-header col-header-center">Elapsed</span>
                     <span class="col-header col-header-center">Resets In</span>
                     <span class="col-header col-header-center">Resets At</span>
                 </div>
 
-                <!-- Session Usage -->
-                <div class="usage-section">
+                <!-- Session Usage — hidden for accounts without a 5-hour limit (Ultra) -->
+                <div class="usage-section" id="sessionSection">
                     <span class="usage-label">Current Session</span>
                     <div class="usage-bar-group">
                         <div class="progress-bar">
@@ -196,7 +196,7 @@
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"/></svg>
                 </button>
                 <div class="compact-rows">
-                    <div class="compact-row">
+                    <div class="compact-row" id="compactSessionRow">
                         <span class="compact-label">Session</span>
                         <div class="compact-bar-wrap">
                             <div class="compact-bar-bg">
