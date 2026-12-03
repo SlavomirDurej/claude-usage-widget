@@ -37,6 +37,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   beginAddAccount: () => ipcRenderer.invoke('begin-add-account'),
   cancelAddAccount: () => ipcRenderer.invoke('cancel-add-account'),
   confirmAddAccount: (account) => ipcRenderer.invoke('confirm-add-account', account),
+  renameAccount: (name) => ipcRenderer.invoke('rename-account', name),
+  onRenameAccountRequested: (callback) => {
+    ipcRenderer.on('rename-account-requested', () => callback());
+  },
   onAddAccountRequested: (callback) => {
     ipcRenderer.on('add-account-requested', () => callback());
   },

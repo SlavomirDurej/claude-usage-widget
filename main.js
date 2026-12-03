@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, session, shell, Notification, safeStorage, nativeImage, screen, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, session, shell, Notification, safeStorage, nativeImage, screen, powerMonitor, dialog } = require('electron');
 
 // Linux/Wayland: force Xwayland compat mode so the second system tray icon
 // (weekly) renders — Electron only gives the *first* Tray() instance real
@@ -1596,6 +1596,30 @@ async function logOutActiveAccount() {
   return !!next;
 }
 
+// Same effect as Log Out, after a confirmation that names the account.
+async function confirmRemoveAccount() {
+  const active = accountSummary().accounts.find(a => a.active);
+  if (!active) return;
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    buttons: ['Remove', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+    title: 'Remove account',
+    message: `Remove "${active.name}" from the widget?`,
+    detail: 'Its saved login is deleted from this computer, and its scheduled session start is paused if one is set up. Your Claude account is not affected.'
+  });
+  if (response !== 0 || accounts.getActive()?.id !== active.id) return;
+  try {
+    await sessionStarter.disableForAccountChange();
+  } catch (error) {
+    if (Notification.isSupported()) new Notification({ title: 'Account not removed', body: error.message }).show();
+    return;
+  }
+  if (!(await logOutActiveAccount())) mainWindow.webContents.send('session-expired');
+}
+
 // The migrated first account has no name until Claude has been asked for one.
 async function nameActiveAccount() {
   const active = accounts.getActive();
@@ -1643,8 +1667,15 @@ ipcMain.on('show-account-menu', () => {
   Menu.buildFromTemplate([
     ...items,
     { type: 'separator' },
-    { label: 'Add account…', click: () => mainWindow.webContents.send('add-account-requested') }
+    { label: 'Add account…', click: () => mainWindow.webContents.send('add-account-requested') },
+    { label: 'Rename account…', click: () => mainWindow.webContents.send('rename-account-requested') },
+    { label: 'Remove account…', click: () => confirmRemoveAccount().catch(error => console.error('Account removal failed:', error.message)) }
   ]).popup({ window: mainWindow });
+});
+
+ipcMain.handle('rename-account', async (event, name) => {
+  if (String(name || '').trim()) accounts.updateActive({ name });
+  await showActiveAccount();
 });
 
 ipcMain.handle('begin-add-account', async () => {

@@ -193,13 +193,17 @@ async function handleOrgChange() {
 // ── Accounts ────────────────────────────────────────────────
 let addingAccount = false;
 let newAccountLogin = null; // validated login waiting for its name
+let renamingAccount = false;
+
+// Adding and renaming both borrow the login screen
+const accountScreenOpen = () => addingAccount || renamingAccount;
 
 async function refreshAccountBar() {
     const summary = await window.electronAPI.getAccountSummary();
     const active = summary.accounts.find(a => a.active);
     const loggedIn = !!(credentials.sessionKey && credentials.organizationId);
     // On the login screen the bar only helps if there is another account to pick
-    const visible = !addingAccount && !!active && (loggedIn || summary.accounts.length > 1);
+    const visible = !accountScreenOpen() && !!active && (loggedIn || summary.accounts.length > 1);
     elements.accountBar.hidden = !visible;
     if (!visible) return;
     elements.accountBar.classList.toggle('open', summary.open);
@@ -219,14 +223,18 @@ async function toggleAccountBar() {
 
 // Reuses the login screen. Cancelling or finishing reloads the window, which
 // restores compact mode and everything else from saved settings.
-async function startAddAccount() {
-    await window.electronAPI.beginAddAccount();
-    addingAccount = true;
+function openAccountScreen() {
     if (isCompactMode) {
         window.electronAPI.setCompactMode(false);
         elements.compactContent.style.display = 'none';
     }
     showLoginRequired();
+}
+
+async function startAddAccount() {
+    await window.electronAPI.beginAddAccount();
+    addingAccount = true;
+    openAccountScreen();
     elements.autoDetectError.textContent = '';
     document.querySelector('#loginStep1 .step-text h3').textContent = 'Add a Claude account';
     elements.cancelAddBtn.style.display = 'block';
@@ -238,20 +246,42 @@ function showNameStep(sessionKey, validation) {
         organizationId: validation.organizationId,
         organizations: validation.organizations || []
     };
+    showNameField(validation.suggestedName || '');
+}
+
+function showNameField(value) {
     elements.loginStep1.style.display = 'none';
     elements.loginStep2.style.display = 'none';
     elements.loginStep3.style.display = 'block';
     elements.accountNameError.textContent = '';
-    elements.accountNameInput.value = validation.suggestedName || '';
+    elements.accountNameInput.value = value;
     elements.accountNameInput.focus();
     elements.accountNameInput.select();
 }
 
-async function confirmNewAccount() {
-    if (!newAccountLogin || elements.accountNameBtn.disabled) return;
+async function startRenameAccount() {
+    const active = (await window.electronAPI.getAccountSummary()).accounts.find(a => a.active);
+    if (!active) return;
+    renamingAccount = true;
+    openAccountScreen();
+    document.querySelector('#loginStep3 h3').textContent = 'Rename account';
+    elements.accountNameBtn.textContent = 'Save';
+    elements.cancelAddBtn.textContent = 'Cancel';
+    elements.cancelAddBtn.style.display = 'block';
+    showNameField(active.name);
+}
+
+async function confirmAccountName() {
+    if ((!renamingAccount && !newAccountLogin) || elements.accountNameBtn.disabled) return;
+    const name = elements.accountNameInput.value;
+    if (renamingAccount && !name.trim()) {
+        elements.accountNameError.textContent = 'Enter a name for this account.';
+        return;
+    }
     elements.accountNameBtn.disabled = true;
     try {
-        await window.electronAPI.confirmAddAccount({ ...newAccountLogin, name: elements.accountNameInput.value });
+        if (renamingAccount) await window.electronAPI.renameAccount(name);
+        else await window.electronAPI.confirmAddAccount({ ...newAccountLogin, name });
     } catch (error) {
         elements.accountNameError.textContent = error.message;
         elements.accountNameBtn.disabled = false;
@@ -261,12 +291,13 @@ async function confirmNewAccount() {
 function setupAccountListeners() {
     elements.accountToggle.addEventListener('click', toggleAccountBar);
     elements.accountButton.addEventListener('click', () => window.electronAPI.showAccountMenu());
-    elements.accountNameBtn.addEventListener('click', confirmNewAccount);
+    elements.accountNameBtn.addEventListener('click', confirmAccountName);
     elements.accountNameInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') confirmNewAccount();
+        if (e.key === 'Enter') confirmAccountName();
     });
     elements.cancelAddBtn.addEventListener('click', () => window.electronAPI.cancelAddAccount());
     window.electronAPI.onAddAccountRequested(startAddAccount);
+    window.electronAPI.onRenameAccountRequested(startRenameAccount);
 }
 
 // Initialize
@@ -514,7 +545,7 @@ function setupEventListeners() {
     // Listen for session expiration events (403 errors)
     window.electronAPI.onSessionExpired(() => {
         debugLog('Session expired event received');
-        if (addingAccount) return;
+        if (accountScreenOpen()) return;
         credentials = { sessionKey: null, organizationId: null };
         showLoginRequired();
     });
@@ -690,8 +721,8 @@ async function handleAutoDetect() {
 async function fetchUsageData(options = {}) {
     debugLog('fetchUsageData called');
 
-    // Keep refreshes from replacing the add-account screen
-    if (addingAccount) return;
+    // Keep refreshes from replacing the add or rename account screen
+    if (accountScreenOpen()) return;
 
     if (isFetching) {
         debugLog('Fetch already in flight — skipping');
@@ -709,11 +740,11 @@ async function fetchUsageData(options = {}) {
         debugLog('Calling electronAPI.fetchUsageData...');
         const data = await window.electronAPI.fetchUsageData(options);
         debugLog('Received usage data:', data);
-        if (addingAccount) return;
+        if (accountScreenOpen()) return;
         updateUI(data);
     } catch (error) {
         console.error('Error fetching usage data:', error);
-        if (addingAccount) return;
+        if (accountScreenOpen()) return;
         if (error.message.includes('SessionExpired') || error.message.includes('Unauthorized')) {
             credentials = { sessionKey: null, organizationId: null };
             showLoginRequired();
