@@ -2,13 +2,13 @@ const { BrowserWindow } = require('electron');
 
 // Use the same Chromium cookie jar as login and usage polling. Never expose the
 // cookie to the renderer or copy it to a different host. No automatic POST retry.
-async function sessionStarterRequest(org, endpoint, method = 'GET', body, stream = false) {
+async function sessionStarterRequest(org, endpoint, method = 'GET', body, stream = false, partition) {
   const url = new URL(endpoint, 'https://claude.ai');
   if (url.origin !== 'https://claude.ai' || !['GET', 'POST'].includes(method)) {
     throw new Error('Invalid session starter request.');
   }
   const win = new BrowserWindow({ show: false, webPreferences: {
-    nodeIntegration: false, contextIsolation: true, sandbox: true
+    nodeIntegration: false, contextIsolation: true, sandbox: true, partition: partition || undefined
   } });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   let timeout;

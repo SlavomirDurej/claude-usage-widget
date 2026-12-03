@@ -49,6 +49,7 @@ const { normalizeUsageLimits, isSessionLimitRemoved } = require('./src/normalize
 const { recoverBounds, clearsVisibilityThreshold } = require('./src/window-bounds');
 const { detectActiveCreditSpend } = require('./src/detect-active-credit-spend');
 
+const { createAccounts } = require('./src/accounts');
 const { SessionStarter } = require('./src/session-starter');
 const { SessionStarterAPI } = require('./src/session-starter-api');
 const { sessionStarterRequest } = require('./src/session-starter-request');
@@ -312,9 +313,13 @@ let weeklyTray = null;   // Tray icon for Weekly usage
 // button to just minimize -- both arrive as the same window 'close' event.
 let isQuitting = false;
 
+const accounts = createAccounts({ store });
+
 const sessionStarter = new SessionStarter({
   store,
-  api: new SessionStarterAPI(sessionStarterRequest),
+  // Schedule requests use the active account's cookie jar.
+  api: new SessionStarterAPI((org, endpoint, method, body, stream) =>
+    sessionStarterRequest(org, endpoint, method, body, stream, accounts.activePartition())),
   getOrganization: () => store.get('organizationId'),
   onChange: snapshot => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('session-starter-status', snapshot);
@@ -439,9 +444,30 @@ app.on('ready', () => {
   session.defaultSession.setUserAgent(CHROME_USER_AGENT);
 });
 
+// Per-account partitions are created on demand and need the same User-Agent.
+app.on('session-created', (ses) => ses.setUserAgent(CHROME_USER_AGENT));
+
+// The Electron session (cookie jar) for a partition; null is the default one.
+function sessionForPartition(partition) {
+  return partition ? session.fromPartition(partition) : session.defaultSession;
+}
+
+// Remove all Claude.ai cookies and cached data from one cookie jar, so
+// nothing lingers on shared machines.
+async function clearClaudeSession(ses) {
+  const cookies = await ses.cookies.get({ url: 'https://claude.ai' });
+  for (const cookie of cookies) {
+    await ses.cookies.remove('https://claude.ai', cookie.name);
+  }
+  await ses.clearStorageData({
+    storages: ['localstorage', 'sessionstorage', 'cachestorage'],
+    origin: 'https://claude.ai'
+  });
+}
+
 // Set sessionKey as a cookie in Electron's session
-async function setSessionCookie(sessionKey) {
-  await session.defaultSession.cookies.set({
+async function setSessionCookie(sessionKey, partition = accounts.activePartition()) {
+  await sessionForPartition(partition).cookies.set({
     url: 'https://claude.ai',
     name: 'sessionKey',
     value: sessionKey,
@@ -1265,18 +1291,9 @@ function createTray(usageData = store.get('latestUsageData')) {
             if (Notification.isSupported()) new Notification({ title: 'Could not pause session starter', body: error.message }).show();
             return;
           }
-          store.delete('sessionKey');
-          store.delete('sessionKey_encrypted');
-          store.delete('organizationId');
-          // Clear all Claude.ai cookies and session storage
-          const cookies = await session.defaultSession.cookies.get({ url: 'https://claude.ai' });
-          for (const cookie of cookies) {
-            await session.defaultSession.cookies.remove('https://claude.ai', cookie.name);
-          }
-          await session.defaultSession.clearStorageData({
-            storages: ['localstorage', 'sessionstorage', 'cachestorage'],
-            origin: 'https://claude.ai'
-          });
+          const ses = sessionForPartition(accounts.activePartition());
+          accounts.removeActive();
+          await clearClaudeSession(ses);
           if (mainWindow) {
             mainWindow.webContents.send('session-expired');
           }
@@ -1551,6 +1568,7 @@ ipcMain.handle('save-credentials', async (event, { sessionKey, organizationId })
   if (organizationId) {
     store.set('organizationId', organizationId);
   }
+  accounts.syncFromStore();
   // Also set cookie in Electron session for window-based fetching
   await setSessionCookie(sessionKey);
   return true;
@@ -1558,32 +1576,22 @@ ipcMain.handle('save-credentials', async (event, { sessionKey, organizationId })
 
 ipcMain.handle('delete-credentials', async () => {
   await sessionStarter.disableForAccountChange();
-  store.delete('sessionKey');
-  store.delete('sessionKey_encrypted');
-  store.delete('organizationId');
-  // Remove all Claude.ai cookies
-  const cookies = await session.defaultSession.cookies.get({ url: 'https://claude.ai' });
-  for (const cookie of cookies) {
-    await session.defaultSession.cookies.remove('https://claude.ai', cookie.name);
-  }
-  // Clear any cached data from the Electron session (storage, cache)
-  // so nothing lingers on shared machines
-  await session.defaultSession.clearStorageData({
-    storages: ['localstorage', 'sessionstorage', 'cachestorage'],
-    origin: 'https://claude.ai'
-  });
+  const ses = sessionForPartition(accounts.activePartition());
+  accounts.removeActive();
+  await clearClaudeSession(ses);
   return true;
 });
 
 // Validate a sessionKey by fetching org ID via hidden BrowserWindow
 ipcMain.handle('validate-session-key', async (event, sessionKey) => {
   debugLog(`Validating session key (length: ${sessionKey ? sessionKey.length : 0})`);
+  const partition = accounts.activePartition();
   try {
     // Set the cookie in Electron's session first
-    await setSessionCookie(sessionKey);
+    await setSessionCookie(sessionKey, partition);
 
     // Fetch organizations using hidden BrowserWindow (bypasses Cloudflare)
-    const data = await fetchViaWindow('https://claude.ai/api/organizations');
+    const data = await fetchViaWindow('https://claude.ai/api/organizations', { partition });
 
     if (data && Array.isArray(data) && data.length > 0) {
       // Filter to orgs with 'chat' capability (excludes API-only orgs)
@@ -1621,7 +1629,7 @@ ipcMain.handle('validate-session-key', async (event, sessionKey) => {
   } catch (error) {
     console.error('Session key validation failed:', error.message);
     // Clean up the invalid cookie
-    await session.defaultSession.cookies.remove('https://claude.ai', 'sessionKey');
+    await sessionForPartition(partition).cookies.remove('https://claude.ai', 'sessionKey');
     return { success: false, error: error.message };
   }
 });
@@ -1894,9 +1902,12 @@ ipcMain.handle('save-settings', async (event, settings) => {
 // providers) to prevent phishing attacks. Popup windows are blocked. Current
 // URL is displayed in the window title bar for transparency.
 ipcMain.handle('detect-session-key', async () => {
+  const partition = accounts.activePartition();
+  const loginSession = sessionForPartition(partition);
+
   // Clear any leftover sessionKey cookie
   try {
-    await session.defaultSession.cookies.remove('https://claude.ai', 'sessionKey');
+    await loginSession.cookies.remove('https://claude.ai', 'sessionKey');
   } catch (e) { /* ignore */ }
 
   return new Promise((resolve) => {
@@ -1906,7 +1917,8 @@ ipcMain.handle('detect-session-key', async () => {
       title: 'Claude Login - https://claude.ai/login',
       webPreferences: {
         nodeIntegration: false,
-        contextIsolation: true
+        contextIsolation: true,
+        partition: partition || undefined
       }
     });
 
@@ -1973,7 +1985,7 @@ ipcMain.handle('detect-session-key', async () => {
             width: 500,
             height: 650,
             autoHideMenuBar: true,
-            webPreferences: { nodeIntegration: false, contextIsolation: true }
+            webPreferences: { nodeIntegration: false, contextIsolation: true, partition: partition || undefined }
           }
         };
       }
@@ -2001,16 +2013,16 @@ ipcMain.handle('detect-session-key', async () => {
         cookie.value
       ) {
         resolved = true;
-        session.defaultSession.cookies.removeListener('changed', onCookieChanged);
+        loginSession.cookies.removeListener('changed', onCookieChanged);
         loginWin.close();
         resolve({ success: true, sessionKey: cookie.value });
       }
     };
 
-    session.defaultSession.cookies.on('changed', onCookieChanged);
+    loginSession.cookies.on('changed', onCookieChanged);
 
     loginWin.on('closed', () => {
-      session.defaultSession.cookies.removeListener('changed', onCookieChanged);
+      loginSession.cookies.removeListener('changed', onCookieChanged);
       if (!resolved) {
         resolve({ success: false, error: 'Login window closed' });
       }
@@ -2158,8 +2170,12 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
     throw new Error('Missing credentials');
   }
 
+  // Pin the account for this whole request, in case it changes mid-flight
+  const accountId = accounts.getActive()?.id;
+  const partition = accounts.activePartition();
+
   // Ensure cookie is set
-  await setSessionCookie(sessionKey);
+  await setSessionCookie(sessionKey, partition);
 
   // Conditional API polling: Only fetch overage/prepaid if the expand panel is open
   // or if compact mode is disabled (normal mode). This reduces API calls when the
@@ -2203,7 +2219,7 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
   let attempt = 0;
   while (attempt <= MAX_RETRIES) {
     try {
-      const results = await fetchMultipleViaWindow(urls);
+      const results = await fetchMultipleViaWindow(urls, { partition });
 
       // Always have usage result (first in array)
       usageResult = { status: 'fulfilled', value: results[0] };
@@ -2248,6 +2264,10 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
       attempt++;
     }
   }
+
+  // A result for an account that is no longer active must not be stored under,
+  // or log out, the new one.
+  if (accounts.getActive()?.id !== accountId) throw new Error('AccountChanged');
 
   // Usage endpoint is mandatory
   if (usageResult.status === 'rejected') {
@@ -2421,6 +2441,9 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
 app.whenReady().then(async () => {
   // Restore session cookie if we have stored credentials
   const sessionKey = getStoredSessionKey(' on startup');
+
+  // Turns an existing login into the first account
+  accounts.syncFromStore();
 
   if (sessionKey) {
     await setSessionCookie(sessionKey);
