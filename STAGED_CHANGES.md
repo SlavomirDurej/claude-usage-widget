@@ -11,6 +11,7 @@ This file is tracked in the repo and visible to everyone.
 
 | Branch | Description |
 |--------|-------------|
+| `fix/close-button-behavior` | Close button hides or minimizes when stats are enabled; new circle icon and matching tooltip (Discussion #139) |
 | PR #143 (akarce) | Hide the session row for accounts without a 5-hour limit (Ultra) |
 
 ---
@@ -27,6 +28,24 @@ The author tested from source on macOS arm64 against a live Ultra account. On Wi
 
 **Still to verify before release**
 That an idle 5-hour window on a non-Ultra account still includes a `session` entry in `limits[]`. If it does not, those accounts would lose the session row.
+
+---
+
+### fix/close-button-behavior
+
+**The widget's close button follows the stats settings (Discussion #139, requested by Lilb1tty)**
+The close button had been changed to always quit. People missed the earlier convenience, so it again keeps the app running when a stats display needs it. With Show Tray Stats on (with or without Hide from Taskbar) it hides to the tray, provided a tray icon exists. With Show Taskbar Stats on (Windows) it minimizes, so the taskbar button stays. With neither on it quits. Alt+F4, the taskbar "Close window" command and the tray Exit item are unchanged. The rule lives in one place in `main.js` (`getCloseButtonAction`), which both the click and the button appearance use.
+
+**Release note points**
+- The button shows a circle instead of an X when it will hide or minimize.
+- The tooltip reads "Hide to Tray", "Minimize" or "Exit Application" to match, and updates on Save.
+- The red hover appears only when the button will quit. This also applies in the light theme, where the generic hover style had been overriding it.
+
+**Testing**
+Tested on Windows from source: the settings scenarios behaved as designed, with the X shown only when the stats and Hide from Taskbar options are all off.
+
+**Release day**
+README, CONTRIBUTING and QUICKSTART still say the close button always quits and need updating.
 
 ---
 

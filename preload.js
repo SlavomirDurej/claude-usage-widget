@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Window controls
   minimizeWindow: () => ipcRenderer.send('minimize-window'),
   closeWindow: () => ipcRenderer.send('close-window'),
+  getCloseAction: () => ipcRenderer.invoke('get-close-action'),
   resizeWindow: (height) => ipcRenderer.send('resize-window', height),
 
   // Window position

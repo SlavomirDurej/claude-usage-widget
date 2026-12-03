@@ -2231,6 +2231,16 @@ async function loadSettings() {
     if (window.electronAPI.platform === 'darwin') {
         document.getElementById('trayLabel').textContent = 'Hide from Dock';
     }
+    await refreshCloseButton();
+}
+
+// Match the × button's icon and tooltip to what clicking it will do. The rule
+// itself lives in main.js (getCloseButtonAction).
+const CLOSE_BUTTON_TITLES = { hide: 'Hide to Tray', minimize: 'Minimize', quit: 'Exit Application' };
+async function refreshCloseButton() {
+    const action = await window.electronAPI.getCloseAction();
+    elements.closeBtn.classList.toggle('keeps-running', action !== 'quit');
+    elements.closeBtn.title = CLOSE_BUTTON_TITLES[action];
 }
 
 async function saveSettings() {
@@ -2268,6 +2278,7 @@ async function saveSettings() {
     };
     await window.electronAPI.saveSettings(settings);
     window._cachedSettings = settings;
+    await refreshCloseButton();
     applyTheme(settings.theme);
     if (window.electronAPI.platform === 'darwin') {
         document.getElementById('trayLabel').textContent = 'Hide from Dock';
