@@ -109,9 +109,22 @@ body {
     display: block;
 }
 
-.close-btn:hover {
+/* Red hover only when × will quit. The body.theme-light selector is needed to
+   outrank the light theme's generic .control-btn:hover. */
+.close-btn:not(.keeps-running):hover,
+body.theme-light .close-btn:not(.keeps-running):hover {
     background: #e74c3c;
     color: white;
+}
+
+/* Circle replaces × when the button hides or minimizes instead of quitting */
+.close-icon-keep,
+.close-btn.keeps-running .close-icon-quit {
+    display: none;
+}
+
+.close-btn.keeps-running .close-icon-keep {
+    display: block;
 }
 
 /* Loading State */

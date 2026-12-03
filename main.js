@@ -591,10 +591,9 @@ function createMainWindow() {
     }, 300);
   });
 
-  // Close (X button, Alt+F4, or "Close window" from the taskbar button's
-  // right-click menu — all send the same close signal) always quits the app
-  // outright now. Minimize (the app's own − button) is the dedicated way to
-  // tuck it away while keeping a tray/taskbar icon as the way back in.
+  // A window close signal (Alt+F4, or "Close window" from the taskbar button's
+  // right-click menu) always quits the app outright. The widget's own × button
+  // only reaches here when getCloseButtonAction() says it should quit.
   mainWindow.on('close', (event) => {
     captureWindowVisibilityOnExit();
     if (isQuitting) return;
@@ -1642,11 +1641,32 @@ ipcMain.on('minimize-window', () => {
   }
 });
 
-// Delegates to the mainWindow 'close' handler, which is the single source of
-// truth for hide-vs-quit (checks hasTrayIcon()). Keeps that decision in one
-// place instead of duplicating it here and risking the two drifting apart.
+// What the widget's own × button does (Discussion #139). A stats display that
+// needs the app running keeps it running; otherwise × quits. This is the single
+// source of truth for both the click and the button's icon/tooltip.
+function getCloseButtonAction() {
+  // Only hide when a tray icon really exists to bring the window back.
+  if (store.get('settings.showTrayStats', false) && hasTrayIcon()) return 'hide';
+  // Minimize, never hide: the taskbar button is what shows the stats. Skipped
+  // under "Hide from taskbar", where there is no button to restore from.
+  if (process.platform === 'win32'
+    && store.get('settings.showTaskbarStats', false)
+    && !store.get('settings.minimizeToTray', false)) return 'minimize';
+  return 'quit';
+}
+
+ipcMain.handle('get-close-action', () => getCloseButtonAction());
+
+// Only the × button comes through here. Alt+F4 and the taskbar's "Close window"
+// go straight to the mainWindow 'close' handler and always quit.
 ipcMain.on('close-window', () => {
-  if (mainWindow) {
+  if (!mainWindow) return;
+  const action = getCloseButtonAction();
+  if (action === 'hide') {
+    mainWindow.hide();
+  } else if (action === 'minimize') {
+    mainWindow.minimize();
+  } else {
     mainWindow.close();
   }
 });
