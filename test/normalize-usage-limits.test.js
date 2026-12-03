@@ -37,6 +37,10 @@ test('legacy payload without a limits array keeps the session row', () => {
   assert.equal(isSessionLimitRemoved({}), false);
 });
 
+test('new or free account with an empty limits array keeps the session row', () => {
+  assert.equal(isSessionLimitRemoved({ five_hour: null, seven_day: null, limits: [] }), false);
+});
+
 test('null and undefined input are not removed', () => {
   assert.equal(isSessionLimitRemoved(null), false);
   assert.equal(isSessionLimitRemoved(undefined), false);

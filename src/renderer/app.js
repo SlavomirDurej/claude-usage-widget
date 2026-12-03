@@ -1008,12 +1008,13 @@ function normalizeUsageData(data) {
 
 // Same rule as isSessionLimitRemoved() in src/normalize-usage-limits.js (the
 // renderer can't require() it) — keep the two in sync. True only when the
-// account has no 5-hour limit at all (Ultra): five_hour is null AND the
-// `limits` array has no session entry. A bare `five_hour: null` without a
-// `limits` array is the legacy idle-window shape and keeps the Session row.
+// account has no 5-hour limit at all (Ultra): five_hour is null AND `limits`
+// lists a weekly limit but no session entry. A missing `limits` array (legacy
+// idle window) or an empty one (new or free account) keeps the Session row.
 function isSessionLimitRemoved(data) {
     if (!data || data.five_hour != null || !Array.isArray(data.limits)) return false;
-    return !data.limits.some((limit) => limit && (limit.kind === 'session' || limit.group === 'session'));
+    const has = (group) => data.limits.some((limit) => limit && (limit.kind === group || limit.group === group));
+    return has('weekly') && !has('session');
 }
 
 // Hide the Current Session row (normal + compact) for accounts without a
