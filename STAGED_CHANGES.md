@@ -13,6 +13,7 @@ This file is tracked in the repo and visible to everyone.
 |--------|-------------|
 | `fix/close-button-behavior` | Close button hides or minimizes when stats are enabled; new circle icon and matching tooltip (Discussion #139) |
 | PR #143 (akarce) | Hide the session row for accounts without a 5-hour limit (Ultra) |
+| `fix/empty-limits-session-row` | Keep the session row for new and free accounts that return an empty limits list |
 
 ---
 
@@ -46,6 +47,16 @@ Tested on Windows from source: the settings scenarios behaved as designed, with 
 
 **Release day**
 README, CONTRIBUTING and QUICKSTART still say the close button always quits and need updating.
+
+---
+
+### fix/empty-limits-session-row
+
+**New and free accounts keep the session row**
+A newly added free account showed only the weekly limit. Its captured usage response had `five_hour: null`, `seven_day: null` and an empty `limits` array, and the Ultra rule from PR #143 treated the missing `session` entry as "no 5-hour limit". The session row is now hidden only when `limits` lists a weekly limit and no session entry. The rule is changed in both `src/normalize-usage-limits.js` and its inline copy in `src/renderer/app.js`.
+
+**Testing**
+On Windows, `node --test` passed 37/37, including a new case for the empty list. Ultra detection is covered by the test fixture only.
 
 ---
 
