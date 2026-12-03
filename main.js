@@ -1234,6 +1234,86 @@ function getStaticTrayIconPath() {
   return path.join(__dirname, process.platform === 'darwin' ? 'assets/tray-icon-mac.png' : process.platform === 'linux' ? 'assets/tray-icon-linux.png' : 'assets/tray-icon.png');
 }
 
+// Who the tray icons belong to: the --profile name, plus the active account
+// when there is more than one to tell apart.
+function trayOwner() {
+  const list = accountSummary().accounts;
+  const account = list.length > 1 ? list.find(a => a.active)?.name : null;
+  return [profileName, account].filter(Boolean).join(' / ');
+}
+
+function idleTrayTooltip(kind) {
+  const owner = trayOwner();
+  return owner ? `${kind} Usage — ${owner}` : `${kind} Usage`;
+}
+
+function applyTrayMenu() {
+  const accountItems = accountMenuItems(applyTrayMenu);
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Show Widget',
+      click: () => {
+        showMainWindowSmart();
+      }
+    },
+    {
+      label: 'Refresh',
+      click: () => {
+        if (mainWindow) {
+          mainWindow.webContents.send('refresh-usage');
+        }
+      }
+    },
+    ...(accountItems.length > 1 ? [{ label: 'Account', submenu: accountItems }] : []),
+    { type: 'separator' },
+    {
+      label: 'Log Out',
+      click: async () => {
+        try { await sessionStarter.disableForAccountChange(); }
+        catch (error) {
+          if (Notification.isSupported()) new Notification({ title: 'Could not pause session starter', body: error.message }).show();
+          return;
+        }
+        if (await logOutActiveAccount()) return;
+        if (mainWindow) {
+          mainWindow.webContents.send('session-expired');
+        }
+      }
+    },
+    { type: 'separator' },
+    {
+      label: 'Exit',
+      click: () => {
+        // Bypasses the normal close/before-quit/window-all-closed event
+        // cascade entirely rather than relying on it to resolve correctly —
+        // force-destroy everything directly, then hard-exit the process.
+        captureWindowVisibilityOnExit();
+        isQuitting = true;
+        destroyTrayIcons();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.destroy();
+        }
+        app.exit(0);
+      }
+    }
+  ]);
+
+  for (const tray of [sessionTray, weeklyTray]) {
+    if (tray && !tray.isDestroyed()) tray.setContextMenu(contextMenu);
+  }
+}
+
+// After an account change, drop the previous account's numbers right away so
+// they never show under the new name while (or if) the next fetch is pending.
+function resetTrayIdentity() {
+  for (const [tray, kind] of [[weeklyTray, 'Weekly'], [sessionTray, 'Session']]) {
+    if (!tray || tray.isDestroyed()) continue;
+    tray.setImage(getStaticTrayIconPath());
+    tray.setToolTip(idleTrayTooltip(kind));
+  }
+  applyTrayMenu();
+}
+
 function createTray(usageData = store.get('latestUsageData')) {
   // Respect the tray stats setting even when createTray is called from generic refresh paths.
   if (!store.get('settings.showTrayStats', false)) {
@@ -1257,66 +1337,17 @@ function createTray(usageData = store.get('latestUsageData')) {
     
     // Create Weekly tray icon FIRST (left position, blue)
     weeklyTray = new Tray(staticIconPath);
-    weeklyTray.setToolTip(profileName ? `Weekly Usage — ${profileName}` : 'Weekly Usage');
+    weeklyTray.setToolTip(idleTrayTooltip('Weekly'));
 
     // Create Session tray icon SECOND (right position, purple)
     if (wantSessionTray) {
       sessionTray = new Tray(staticIconPath);
-      sessionTray.setToolTip(profileName ? `Session Usage — ${profileName}` : 'Session Usage');
+      sessionTray.setToolTip(idleTrayTooltip('Session'));
     }
 
     logger.log(wantSessionTray ? 'Tray created (session + weekly icons)' : 'Tray created (weekly icon only, no 5-hour limit)');
 
-    const contextMenu = Menu.buildFromTemplate([
-      {
-        label: 'Show Widget',
-        click: () => {
-          showMainWindowSmart();
-        }
-      },
-      {
-        label: 'Refresh',
-        click: () => {
-          if (mainWindow) {
-            mainWindow.webContents.send('refresh-usage');
-          }
-        }
-      },
-      { type: 'separator' },
-      {
-        label: 'Log Out',
-        click: async () => {
-          try { await sessionStarter.disableForAccountChange(); }
-          catch (error) {
-            if (Notification.isSupported()) new Notification({ title: 'Could not pause session starter', body: error.message }).show();
-            return;
-          }
-          if (await logOutActiveAccount()) return;
-          if (mainWindow) {
-            mainWindow.webContents.send('session-expired');
-          }
-        }
-      },
-      { type: 'separator' },
-      {
-        label: 'Exit',
-        click: () => {
-          // Bypasses the normal close/before-quit/window-all-closed event
-          // cascade entirely rather than relying on it to resolve correctly —
-          // force-destroy everything directly, then hard-exit the process.
-          captureWindowVisibilityOnExit();
-          isQuitting = true;
-          destroyTrayIcons();
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.destroy();
-          }
-          app.exit(0);
-        }
-      }
-    ]);
-
-    if (sessionTray) sessionTray.setContextMenu(contextMenu);
-    weeklyTray.setContextMenu(contextMenu);
+    applyTrayMenu();
 
     // Click handlers - swapped order
         weeklyTray.on('click', () => {
@@ -1468,7 +1499,8 @@ function updateTrayIcon(usageData) {
     }
     if (weeklyTray && !weeklyTray.isDestroyed()) {
       weeklyTray.setImage(weeklyIcon);
-      let weeklyTooltip = profileName ? `${profileName} — Weekly: ${Math.round(weeklyPercent)}%` : `Weekly: ${Math.round(weeklyPercent)}%`;
+      const owner = trayOwner();
+      let weeklyTooltip = owner ? `${owner} — Weekly: ${Math.round(weeklyPercent)}%` : `Weekly: ${Math.round(weeklyPercent)}%`;
       const weeklyResetTime = formatResetTime(weeklyResetsAt, timeFormat, true);
       if (weeklyResetTime) {
         weeklyTooltip += `\nResets: ${weeklyResetTime}`;
@@ -1490,7 +1522,8 @@ function updateTrayIcon(usageData) {
     }
     if (sessionTray && !sessionTray.isDestroyed()) {
       sessionTray.setImage(sessionIcon);
-      let sessionTooltip = profileName ? `${profileName} — Session: ${Math.round(sessionPercent)}%` : `Session: ${Math.round(sessionPercent)}%`;
+      const owner = trayOwner();
+      let sessionTooltip = owner ? `${owner} — Session: ${Math.round(sessionPercent)}%` : `Session: ${Math.round(sessionPercent)}%`;
       const sessionResetTime = formatResetTime(sessionResetsAt, timeFormat, false);
       if (sessionResetTime) {
         sessionTooltip += `\nResets: ${sessionResetTime}`;
@@ -1569,6 +1602,7 @@ async function cancelPendingAccount() {
 async function showActiveAccount() {
   const sessionKey = getStoredSessionKey();
   if (sessionKey) await setSessionCookie(sessionKey);
+  resetTrayIdentity();
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
 }
 
@@ -1593,6 +1627,7 @@ async function logOutActiveAccount() {
   const next = accounts.removeActive();
   await clearClaudeSession(ses);
   if (next) await showActiveAccount();
+  else resetTrayIdentity();
   return !!next;
 }
 
@@ -1629,6 +1664,7 @@ async function nameActiveAccount() {
     const organizations = chatOrganizations(data);
     if (organizations.length && accounts.getActive()?.id === active.id) {
       accounts.updateActive({ name: defaultName(organizations, 'Account 1'), organizations });
+      applyTrayMenu();
     }
   } catch (error) {
     debugLog('Could not look up an account name:', error.message.split(':')[0]);
@@ -1655,17 +1691,24 @@ ipcMain.handle('set-account-bar-open', (event, open) => {
   store.set('accountBarOpen', !!open);
 });
 
-// A native menu can extend past the small widget window.
-ipcMain.on('show-account-menu', () => {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  const items = accountSummary().accounts.map(a => ({
+// One checkable entry per account, shared by the title bar and tray menus.
+// Clicking toggles the native checkmark, so long-lived menus rebuild afterwards.
+function accountMenuItems(afterClick = () => {}) {
+  return accountSummary().accounts.map(a => ({
     label: a.name.replace(/&/g, '&&'),
     type: 'checkbox',
     checked: a.active,
-    click: () => switchAccount(a.id).catch(error => console.error('Account switch failed:', error.message))
+    click: () => switchAccount(a.id)
+      .catch(error => console.error('Account switch failed:', error.message))
+      .finally(afterClick)
   }));
+}
+
+// A native menu can extend past the small widget window.
+ipcMain.on('show-account-menu', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   Menu.buildFromTemplate([
-    ...items,
+    ...accountMenuItems(),
     { type: 'separator' },
     { label: 'Add account…', click: () => mainWindow.webContents.send('add-account-requested') },
     { label: 'Rename account…', click: () => mainWindow.webContents.send('rename-account-requested') },
