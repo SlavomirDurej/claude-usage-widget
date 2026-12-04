@@ -16,6 +16,7 @@ This file is tracked in the repo and visible to everyone.
 | `fix/empty-limits-session-row` | Keep the session row for new and free accounts that return an empty limits list |
 | `fix/close-button-startup-icon` | Show the correct close button icon and tooltip at startup |
 | `fix/tray-idle-logo` | Use the app logo for the idle tray icon on Windows |
+| `feature/account-switcher` | Add and switch between multiple Claude accounts; simpler compact view header (Discussion #135) |
 
 ---
 
@@ -82,6 +83,30 @@ Tested on Windows from source: the logo showed briefly at startup before the fig
 
 **Release day**
 `assets/tray-icon.png` is no longer used by the app; CONTRIBUTING still lists it.
+
+---
+
+### feature/account-switcher
+
+**Multiple Claude accounts in one widget (Discussion #135)**
+A chevron beside the title opens an account bar. Its menu lists the accounts and offers Add, Rename and Remove. Each added account signs in to its own cookie storage, and the existing login becomes the first account without signing in again. With tray stats on, the tray right-click menu has an Account submenu and the tooltips name the active account. Running separate `--profile` instances works as before.
+
+An account that is blocked or expired is marked "sign-in needed". Its saved login is kept and retried when you switch back, and the sign-in screen will not accept another listed account's login. A scheduled session start belongs to the account it was saved on.
+
+**Release note points**
+- Add and switch between accounts from the title bar or the tray menu.
+- Compact view no longer shows the settings or refresh buttons. This applies to everyone, including single-account users.
+- In compact view the account badge appears only with two or more accounts.
+- An expired login in compact view now widens the window for the sign-in screen.
+- The sign-in steps are readable in the light theme, and an empty usage graph says "No history yet".
+
+**Testing**
+Tested on Windows from source with two accounts: adding, switching, renaming, removing, full and compact views, the tray menu and tooltips, and restarts. Blocked-account behavior was tested with a temporary simulated block that was removed before commit. `node --test` passed 48/48.
+
+Not tested on screen: refusing another account's login when signing back in (the duplicate check has a unit test), the warning about a cloud schedule when removing a blocked account, a real expired session, and macOS or Linux.
+
+**Release day**
+README needs a section on multiple accounts, and its compact view description and screenshots should be checked.
 
 ---
 
