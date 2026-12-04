@@ -30,6 +30,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   validateSessionKey: (sessionKey) => ipcRenderer.invoke('validate-session-key', sessionKey),
   detectSessionKey: () => ipcRenderer.invoke('detect-session-key'),
 
+  // Accounts
+  getAccountSummary: () => ipcRenderer.invoke('get-account-summary'),
+  setAccountBarOpen: (open) => ipcRenderer.invoke('set-account-bar-open', open),
+  showAccountMenu: () => ipcRenderer.send('show-account-menu'),
+  beginAddAccount: () => ipcRenderer.invoke('begin-add-account'),
+  cancelAddAccount: () => ipcRenderer.invoke('cancel-add-account'),
+  confirmAddAccount: (account) => ipcRenderer.invoke('confirm-add-account', account),
+  renameAccount: (name) => ipcRenderer.invoke('rename-account', name),
+  onRenameAccountRequested: (callback) => {
+    ipcRenderer.on('rename-account-requested', () => callback());
+  },
+  onAddAccountRequested: (callback) => {
+    ipcRenderer.on('add-account-requested', () => callback());
+  },
+
   // Window controls
   minimizeWindow: () => ipcRenderer.send('minimize-window'),
   closeWindow: () => ipcRenderer.send('close-window'),

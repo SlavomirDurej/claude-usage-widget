@@ -101,6 +101,16 @@ const elements = {
     orgSelector: document.getElementById('orgSelector'),
     orgSelectorCol: document.getElementById('orgSelectorCol'),
     titleBarLabel: document.getElementById('titleBarLabel'),
+    accountBar: document.getElementById('accountBar'),
+    accountToggle: document.getElementById('accountToggle'),
+    accountButton: document.getElementById('accountButton'),
+    accountBadge: document.getElementById('accountBadge'),
+    accountName: document.getElementById('accountName'),
+    loginStep3: document.getElementById('loginStep3'),
+    accountNameInput: document.getElementById('accountNameInput'),
+    accountNameBtn: document.getElementById('accountNameBtn'),
+    accountNameError: document.getElementById('accountNameError'),
+    cancelAddBtn: document.getElementById('cancelAddBtn'),
 
     updateBanner: document.getElementById('updateBanner'),
     updateBannerText: document.getElementById('updateBannerText'),
@@ -180,9 +190,116 @@ async function handleOrgChange() {
     }
 }
 
+// ── Accounts ────────────────────────────────────────────────
+let addingAccount = false;
+let newAccountLogin = null; // validated login waiting for its name
+let renamingAccount = false;
+
+// Adding and renaming both borrow the login screen
+const accountScreenOpen = () => addingAccount || renamingAccount;
+
+async function refreshAccountBar() {
+    const summary = await window.electronAPI.getAccountSummary();
+    const active = summary.accounts.find(a => a.active);
+    const loggedIn = !!(credentials.sessionKey && credentials.organizationId);
+    // On the login screen the bar only helps if there is another account to pick
+    const visible = !accountScreenOpen() && !!active && (loggedIn || summary.accounts.length > 1);
+    elements.accountBar.hidden = !visible;
+    if (!loggedIn && !accountScreenOpen()) {
+        document.querySelector('#loginStep1 .step-text h3').textContent =
+            active?.needsLogin ? `Sign in to ${active.name} again` : 'Connect to Claude.ai';
+    }
+    if (!visible) return;
+    elements.accountBar.classList.toggle('open', summary.open);
+    elements.accountBar.classList.toggle('multi', summary.accounts.length > 1);
+    elements.accountToggle.title = summary.open ? 'Hide account' : 'Show account';
+    elements.accountButton.title = `${active.name} (switch account)`;
+    elements.accountBadge.textContent = active.initials;
+    elements.accountBadge.style.background = active.color;
+    elements.accountName.textContent = active.name;
+}
+
+async function toggleAccountBar() {
+    const open = !elements.accountBar.classList.contains('open');
+    await window.electronAPI.setAccountBarOpen(open);
+    await refreshAccountBar();
+}
+
+// Reuses the login screen. Cancelling or finishing reloads the window, which
+// restores compact mode and everything else from saved settings.
+async function startAddAccount() {
+    await window.electronAPI.beginAddAccount();
+    addingAccount = true;
+    showLoginRequired();
+    elements.autoDetectError.textContent = '';
+    document.querySelector('#loginStep1 .step-text h3').textContent = 'Add a Claude account';
+    elements.cancelAddBtn.style.display = 'block';
+}
+
+function showNameStep(sessionKey, validation) {
+    newAccountLogin = {
+        sessionKey,
+        organizationId: validation.organizationId,
+        organizations: validation.organizations || []
+    };
+    showNameField(validation.suggestedName || '');
+}
+
+function showNameField(value) {
+    elements.loginStep1.style.display = 'none';
+    elements.loginStep2.style.display = 'none';
+    elements.loginStep3.style.display = 'block';
+    elements.accountNameError.textContent = '';
+    elements.accountNameInput.value = value;
+    elements.accountNameInput.focus();
+    elements.accountNameInput.select();
+}
+
+async function startRenameAccount() {
+    const active = (await window.electronAPI.getAccountSummary()).accounts.find(a => a.active);
+    if (!active) return;
+    renamingAccount = true;
+    showLoginRequired();
+    document.querySelector('#loginStep3 h3').textContent = 'Rename account';
+    elements.accountNameBtn.textContent = 'Save';
+    elements.cancelAddBtn.textContent = 'Cancel';
+    elements.cancelAddBtn.style.display = 'block';
+    showNameField(active.name);
+}
+
+async function confirmAccountName() {
+    if ((!renamingAccount && !newAccountLogin) || elements.accountNameBtn.disabled) return;
+    const name = elements.accountNameInput.value;
+    if (renamingAccount && !name.trim()) {
+        elements.accountNameError.textContent = 'Enter a name for this account.';
+        return;
+    }
+    elements.accountNameBtn.disabled = true;
+    try {
+        if (renamingAccount) await window.electronAPI.renameAccount(name);
+        else await window.electronAPI.confirmAddAccount({ ...newAccountLogin, name });
+    } catch (error) {
+        elements.accountNameError.textContent = error.message;
+        elements.accountNameBtn.disabled = false;
+    }
+}
+
+function setupAccountListeners() {
+    elements.accountToggle.addEventListener('click', toggleAccountBar);
+    elements.accountButton.addEventListener('click', () => window.electronAPI.showAccountMenu());
+    elements.accountNameBtn.addEventListener('click', confirmAccountName);
+    elements.accountNameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') confirmAccountName();
+    });
+    elements.cancelAddBtn.addEventListener('click', () => window.electronAPI.cancelAddAccount());
+    window.electronAPI.onAddAccountRequested(startAddAccount);
+    window.electronAPI.onRenameAccountRequested(startRenameAccount);
+}
+
 // Initialize
 async function init() {
     setupEventListeners();
+    setupAccountListeners();
 
     const profileName = await window.electronAPI.getProfileName();
     if (profileName && elements.titleBarLabel) {
@@ -376,7 +493,10 @@ function setupEventListeners() {
     });
 
     elements.logoutBtn.addEventListener('click', async () => {
-        try { await window.electronAPI.deleteCredentials(); }
+        try {
+            // Another account took over: the window is already reloading
+            if ((await window.electronAPI.deleteCredentials()).switched) return;
+        }
         catch (error) {
             document.getElementById('sessionStartStatus').hidden = false;
             document.getElementById('sessionStartStatus').textContent = `Could not log out: ${error.message}`;
@@ -422,6 +542,7 @@ function setupEventListeners() {
     // Listen for session expiration events (403 errors)
     window.electronAPI.onSessionExpired(() => {
         debugLog('Session expired event received');
+        if (accountScreenOpen()) return;
         credentials = { sessionKey: null, organizationId: null };
         showLoginRequired();
     });
@@ -521,7 +642,10 @@ async function handleConnect() {
 
     try {
         const result = await window.electronAPI.validateSessionKey(sessionKey);
-        if (result.success) {
+        if (result.success && addingAccount) {
+            elements.sessionKeyInput.value = '';
+            showNameStep(sessionKey, result);
+        } else if (result.success) {
             credentials = { 
                 sessionKey, 
                 organizationId: result.organizationId,
@@ -549,6 +673,8 @@ async function handleAutoDetect() {
     elements.autoDetectBtn.disabled = true;
     elements.autoDetectBtn.textContent = 'Waiting...';
     elements.autoDetectError.textContent = '';
+    // The login window has to be finished or closed before adding can be cancelled
+    elements.cancelAddBtn.disabled = true;
 
     try {
         const result = await window.electronAPI.detectSessionKey();
@@ -561,7 +687,9 @@ async function handleAutoDetect() {
         elements.autoDetectBtn.textContent = 'Validating...';
         const validation = await window.electronAPI.validateSessionKey(result.sessionKey);
 
-        if (validation.success) {
+        if (validation.success && addingAccount) {
+            showNameStep(result.sessionKey, validation);
+        } else if (validation.success) {
             credentials = {
                 sessionKey: result.sessionKey,
                 organizationId: validation.organizationId,
@@ -573,20 +701,25 @@ async function handleAutoDetect() {
             await fetchUsageData();
             startAutoUpdate();
         } else {
-            elements.autoDetectError.textContent =
-                'Session invalid. Try again or use Manual →';
+            elements.autoDetectError.textContent = (addingAccount || validation.duplicate) && validation.error
+                ? validation.error
+                : 'Session invalid. Try again or use Manual →';
         }
     } catch (error) {
         elements.autoDetectError.textContent = error.message || 'Login failed';
     } finally {
         elements.autoDetectBtn.disabled = false;
         elements.autoDetectBtn.textContent = 'Log in';
+        elements.cancelAddBtn.disabled = false;
     }
 }
 
 // Fetch usage data from Claude API
 async function fetchUsageData(options = {}) {
     debugLog('fetchUsageData called');
+
+    // Keep refreshes from replacing the add or rename account screen
+    if (accountScreenOpen()) return;
 
     if (isFetching) {
         debugLog('Fetch already in flight — skipping');
@@ -604,9 +737,11 @@ async function fetchUsageData(options = {}) {
         debugLog('Calling electronAPI.fetchUsageData...');
         const data = await window.electronAPI.fetchUsageData(options);
         debugLog('Received usage data:', data);
+        if (accountScreenOpen()) return;
         updateUI(data);
     } catch (error) {
         console.error('Error fetching usage data:', error);
+        if (accountScreenOpen()) return;
         if (error.message.includes('SessionExpired') || error.message.includes('Unauthorized')) {
             credentials = { sessionKey: null, organizationId: null };
             showLoginRequired();
@@ -1181,8 +1316,7 @@ function applyCompactMode(compact) {
         elements.compactCollapseBtn.style.display = compact ? 'none' : 'flex';
     }
 
-    // Keep refresh button visible in compact mode so users can see when data updates
-    // Hide graph button in compact mode (not applicable)
+    // Hide graph button in compact mode (not applicable); settings and refresh are hidden by CSS
     if (elements.graphBtn) {
         elements.graphBtn.style.display = compact ? 'none' : '';
     }
@@ -1540,7 +1674,16 @@ function updateTimer(timerElement, textElement, resetsAt, totalMinutes) {
 }
 
 // UI State Management
+// Set while compact mode is temporarily widened for a login or account screen
+let widenedForLogin = false;
+
 function showLoginRequired() {
+    // The login screen needs the full-width window
+    if (isCompactMode) {
+        widenedForLogin = true;
+        window.electronAPI.setCompactMode(false);
+        elements.compactContent.style.display = 'none';
+    }
     elements.loadingContainer.style.display = 'none';
     elements.loginContainer.style.display = 'flex';
     elements.noUsageContainer.style.display = 'none';
@@ -1548,8 +1691,11 @@ function showLoginRequired() {
     // Reset to step 1
     elements.loginStep1.style.display = 'flex';
     elements.loginStep2.style.display = 'none';
+    elements.loginStep3.style.display = 'none';
     elements.sessionKeyError.textContent = '';
     elements.sessionKeyInput.value = '';
+    // Deferred so callers that clear `credentials` afterwards are accounted for
+    setTimeout(refreshAccountBar, 0);
     // Close any open overlays
     elements.settingsOverlay.style.display = 'none';
     elements.compactSettingsOverlay.style.display = 'none';
@@ -1585,6 +1731,10 @@ function showMainContent() {
         elements.mainContent.style.display = 'block';
     }
     elements.compactContent.style.display = isCompactMode ? 'flex' : 'none';
+    if (widenedForLogin) {
+        widenedForLogin = false;
+        if (isCompactMode) window.electronAPI.setCompactMode(true);
+    }
     // Always show collapse chevron here — applyCompactMode hides it when needed
     if (elements.compactCollapseBtn) {
         elements.compactCollapseBtn.style.display = isCompactMode ? 'none' : 'flex';
@@ -1593,6 +1743,7 @@ function showMainContent() {
     elements.settingsBtn.style.display = 'flex';
     elements.refreshBtn.style.display = 'flex';
     elements.graphBtn.style.display = isCompactMode ? 'none' : 'flex';
+    refreshAccountBar();
 }
 
 // Auto-update management
@@ -1652,7 +1803,10 @@ function stopAutoUpdate() {
 
 async function loadChart() {
     const history = await window.electronAPI.getUsageHistory();
-    if (!history.length) return;
+    const empty = !history.length;
+    document.getElementById('graphEmpty').hidden = !empty;
+    document.getElementById('usageChart').style.display = empty ? 'none' : '';
+    if (empty) return;
     renderChart(history);
 }
 

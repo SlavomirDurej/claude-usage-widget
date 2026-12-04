@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, session, shell, Notification, safeStorage, nativeImage, screen, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, session, shell, Notification, safeStorage, nativeImage, screen, powerMonitor, dialog } = require('electron');
 
 // Linux/Wayland: force Xwayland compat mode so the second system tray icon
 // (weekly) renders — Electron only gives the *first* Tray() instance real
@@ -49,6 +49,7 @@ const { normalizeUsageLimits, isSessionLimitRemoved } = require('./src/normalize
 const { recoverBounds, clearsVisibilityThreshold } = require('./src/window-bounds');
 const { detectActiveCreditSpend } = require('./src/detect-active-credit-spend');
 
+const { createAccounts, initials, defaultName } = require('./src/accounts');
 const { SessionStarter } = require('./src/session-starter');
 const { SessionStarterAPI } = require('./src/session-starter-api');
 const { sessionStarterRequest } = require('./src/session-starter-request');
@@ -312,9 +313,13 @@ let weeklyTray = null;   // Tray icon for Weekly usage
 // button to just minimize -- both arrive as the same window 'close' event.
 let isQuitting = false;
 
+const accounts = createAccounts({ store });
+
 const sessionStarter = new SessionStarter({
   store,
-  api: new SessionStarterAPI(sessionStarterRequest),
+  // Schedule requests use the active account's cookie jar.
+  api: new SessionStarterAPI((org, endpoint, method, body, stream) =>
+    sessionStarterRequest(org, endpoint, method, body, stream, accounts.activePartition())),
   getOrganization: () => store.get('organizationId'),
   onChange: snapshot => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('session-starter-status', snapshot);
@@ -439,9 +444,30 @@ app.on('ready', () => {
   session.defaultSession.setUserAgent(CHROME_USER_AGENT);
 });
 
+// Per-account partitions are created on demand and need the same User-Agent.
+app.on('session-created', (ses) => ses.setUserAgent(CHROME_USER_AGENT));
+
+// The Electron session (cookie jar) for a partition; null is the default one.
+function sessionForPartition(partition) {
+  return partition ? session.fromPartition(partition) : session.defaultSession;
+}
+
+// Remove all Claude.ai cookies and cached data from one cookie jar, so
+// nothing lingers on shared machines.
+async function clearClaudeSession(ses) {
+  const cookies = await ses.cookies.get({ url: 'https://claude.ai' });
+  for (const cookie of cookies) {
+    await ses.cookies.remove('https://claude.ai', cookie.name);
+  }
+  await ses.clearStorageData({
+    storages: ['localstorage', 'sessionstorage', 'cachestorage'],
+    origin: 'https://claude.ai'
+  });
+}
+
 // Set sessionKey as a cookie in Electron's session
-async function setSessionCookie(sessionKey) {
-  await session.defaultSession.cookies.set({
+async function setSessionCookie(sessionKey, partition = accounts.activePartition()) {
+  await sessionForPartition(partition).cookies.set({
     url: 'https://claude.ai',
     name: 'sessionKey',
     value: sessionKey,
@@ -1208,6 +1234,86 @@ function getStaticTrayIconPath() {
   return path.join(__dirname, process.platform === 'darwin' ? 'assets/tray-icon-mac.png' : process.platform === 'linux' ? 'assets/tray-icon-linux.png' : 'assets/icon.ico');
 }
 
+// Who the tray icons belong to: the --profile name, plus the active account
+// when there is more than one to tell apart.
+function trayOwner() {
+  const list = accountSummary().accounts;
+  const account = list.length > 1 ? list.find(a => a.active)?.name : null;
+  return [profileName, account].filter(Boolean).join(' / ');
+}
+
+function idleTrayTooltip(kind) {
+  const owner = trayOwner();
+  return owner ? `${kind} Usage — ${owner}` : `${kind} Usage`;
+}
+
+function applyTrayMenu() {
+  const accountItems = accountMenuItems(applyTrayMenu);
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Show Widget',
+      click: () => {
+        showMainWindowSmart();
+      }
+    },
+    {
+      label: 'Refresh',
+      click: () => {
+        if (mainWindow) {
+          mainWindow.webContents.send('refresh-usage');
+        }
+      }
+    },
+    ...(accountItems.length > 1 ? [{ label: 'Account', submenu: accountItems }] : []),
+    { type: 'separator' },
+    {
+      label: 'Log Out',
+      click: async () => {
+        try { await sessionStarter.disableForAccountChange(); }
+        catch (error) {
+          if (Notification.isSupported()) new Notification({ title: 'Could not pause session starter', body: error.message }).show();
+          return;
+        }
+        if (await logOutActiveAccount()) return;
+        if (mainWindow) {
+          mainWindow.webContents.send('session-expired');
+        }
+      }
+    },
+    { type: 'separator' },
+    {
+      label: 'Exit',
+      click: () => {
+        // Bypasses the normal close/before-quit/window-all-closed event
+        // cascade entirely rather than relying on it to resolve correctly —
+        // force-destroy everything directly, then hard-exit the process.
+        captureWindowVisibilityOnExit();
+        isQuitting = true;
+        destroyTrayIcons();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.destroy();
+        }
+        app.exit(0);
+      }
+    }
+  ]);
+
+  for (const tray of [sessionTray, weeklyTray]) {
+    if (tray && !tray.isDestroyed()) tray.setContextMenu(contextMenu);
+  }
+}
+
+// After an account change, drop the previous account's numbers right away so
+// they never show under the new name while (or if) the next fetch is pending.
+function resetTrayIdentity() {
+  for (const [tray, kind] of [[weeklyTray, 'Weekly'], [sessionTray, 'Session']]) {
+    if (!tray || tray.isDestroyed()) continue;
+    tray.setImage(getStaticTrayIconPath());
+    tray.setToolTip(idleTrayTooltip(kind));
+  }
+  applyTrayMenu();
+}
+
 function createTray(usageData = store.get('latestUsageData')) {
   // Respect the tray stats setting even when createTray is called from generic refresh paths.
   if (!store.get('settings.showTrayStats', false)) {
@@ -1231,77 +1337,17 @@ function createTray(usageData = store.get('latestUsageData')) {
     
     // Create Weekly tray icon FIRST (left position, blue)
     weeklyTray = new Tray(staticIconPath);
-    weeklyTray.setToolTip(profileName ? `Weekly Usage — ${profileName}` : 'Weekly Usage');
+    weeklyTray.setToolTip(idleTrayTooltip('Weekly'));
 
     // Create Session tray icon SECOND (right position, purple)
     if (wantSessionTray) {
       sessionTray = new Tray(staticIconPath);
-      sessionTray.setToolTip(profileName ? `Session Usage — ${profileName}` : 'Session Usage');
+      sessionTray.setToolTip(idleTrayTooltip('Session'));
     }
 
     logger.log(wantSessionTray ? 'Tray created (session + weekly icons)' : 'Tray created (weekly icon only, no 5-hour limit)');
 
-    const contextMenu = Menu.buildFromTemplate([
-      {
-        label: 'Show Widget',
-        click: () => {
-          showMainWindowSmart();
-        }
-      },
-      {
-        label: 'Refresh',
-        click: () => {
-          if (mainWindow) {
-            mainWindow.webContents.send('refresh-usage');
-          }
-        }
-      },
-      { type: 'separator' },
-      {
-        label: 'Log Out',
-        click: async () => {
-          try { await sessionStarter.disableForAccountChange(); }
-          catch (error) {
-            if (Notification.isSupported()) new Notification({ title: 'Could not pause session starter', body: error.message }).show();
-            return;
-          }
-          store.delete('sessionKey');
-          store.delete('sessionKey_encrypted');
-          store.delete('organizationId');
-          // Clear all Claude.ai cookies and session storage
-          const cookies = await session.defaultSession.cookies.get({ url: 'https://claude.ai' });
-          for (const cookie of cookies) {
-            await session.defaultSession.cookies.remove('https://claude.ai', cookie.name);
-          }
-          await session.defaultSession.clearStorageData({
-            storages: ['localstorage', 'sessionstorage', 'cachestorage'],
-            origin: 'https://claude.ai'
-          });
-          if (mainWindow) {
-            mainWindow.webContents.send('session-expired');
-          }
-        }
-      },
-      { type: 'separator' },
-      {
-        label: 'Exit',
-        click: () => {
-          // Bypasses the normal close/before-quit/window-all-closed event
-          // cascade entirely rather than relying on it to resolve correctly —
-          // force-destroy everything directly, then hard-exit the process.
-          captureWindowVisibilityOnExit();
-          isQuitting = true;
-          destroyTrayIcons();
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.destroy();
-          }
-          app.exit(0);
-        }
-      }
-    ]);
-
-    if (sessionTray) sessionTray.setContextMenu(contextMenu);
-    weeklyTray.setContextMenu(contextMenu);
+    applyTrayMenu();
 
     // Click handlers - swapped order
         weeklyTray.on('click', () => {
@@ -1453,7 +1499,8 @@ function updateTrayIcon(usageData) {
     }
     if (weeklyTray && !weeklyTray.isDestroyed()) {
       weeklyTray.setImage(weeklyIcon);
-      let weeklyTooltip = profileName ? `${profileName} — Weekly: ${Math.round(weeklyPercent)}%` : `Weekly: ${Math.round(weeklyPercent)}%`;
+      const owner = trayOwner();
+      let weeklyTooltip = owner ? `${owner} — Weekly: ${Math.round(weeklyPercent)}%` : `Weekly: ${Math.round(weeklyPercent)}%`;
       const weeklyResetTime = formatResetTime(weeklyResetsAt, timeFormat, true);
       if (weeklyResetTime) {
         weeklyTooltip += `\nResets: ${weeklyResetTime}`;
@@ -1475,7 +1522,8 @@ function updateTrayIcon(usageData) {
     }
     if (sessionTray && !sessionTray.isDestroyed()) {
       sessionTray.setImage(sessionIcon);
-      let sessionTooltip = profileName ? `${profileName} — Session: ${Math.round(sessionPercent)}%` : `Session: ${Math.round(sessionPercent)}%`;
+      const owner = trayOwner();
+      let sessionTooltip = owner ? `${owner} — Session: ${Math.round(sessionPercent)}%` : `Session: ${Math.round(sessionPercent)}%`;
       const sessionResetTime = formatResetTime(sessionResetsAt, timeFormat, false);
       if (sessionResetTime) {
         sessionTooltip += `\nResets: ${sessionResetTime}`;
@@ -1531,11 +1579,182 @@ ipcMain.handle('get-profile-name', () => profileName);
 ipcMain.handle('get-credentials', () => {
   return {
     sessionKey: getStoredSessionKey(),
-    organizationId: store.get('organizationId')
+    organizationId: store.get('organizationId'),
+    organizations: accounts.getActive()?.organizations
   };
 });
 
-ipcMain.handle('save-credentials', async (event, { sessionKey, organizationId }) => {
+// ── Accounts ────────────────────────────────────────────────
+// Set while a login for an additional account is in progress.
+let pendingAccount = null;
+
+const loginPartition = () => (pendingAccount ? pendingAccount.partition : accounts.activePartition());
+
+async function cancelPendingAccount() {
+  const draft = pendingAccount;
+  pendingAccount = null;
+  // Never clear the default jar here: it belongs to the first account.
+  if (draft?.partition) await clearClaudeSession(sessionForPartition(draft.partition));
+}
+
+// Rebuild the window for whichever account is now active. A reload resets every
+// per-account value in the renderer (usage, alerts, org list, history graph).
+async function showActiveAccount() {
+  const sessionKey = getStoredSessionKey();
+  if (sessionKey) await setSessionCookie(sessionKey);
+  resetTrayIdentity();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+}
+
+function notifyScheduleBusy() {
+  if (Notification.isSupported()) {
+    new Notification({ title: 'Account not changed', body: 'A session starter operation is in progress. Please try again shortly.' }).show();
+  }
+}
+
+async function switchAccount(id) {
+  if (id === accounts.getActive()?.id) return;
+  if (sessionStarter.busy) return notifyScheduleBusy();
+  await cancelPendingAccount();
+  accounts.activate(id);
+  await showActiveAccount();
+}
+
+// Returns true when another account took over, false when none are left.
+async function logOutActiveAccount() {
+  await cancelPendingAccount();
+  const ses = sessionForPartition(accounts.activePartition());
+  const next = accounts.removeActive();
+  await clearClaudeSession(ses);
+  if (next) await showActiveAccount();
+  else resetTrayIdentity();
+  return !!next;
+}
+
+// Same effect as Log Out, after a confirmation that names the account.
+async function confirmRemoveAccount() {
+  const active = accountSummary().accounts.find(a => a.active);
+  if (!active) return;
+  // Without a working login a cloud schedule cannot be paused; say so instead.
+  const schedule = sessionStarter.read(accounts.getActive().organizationId);
+  const orphanedSchedule = active.needsLogin &&
+    ((schedule.config?.enabled && schedule.config.mode === 'cloud') || schedule.cloudMayBeEnabled || schedule.creationPending);
+  const scheduleNote = !active.needsLogin
+    ? ', and its scheduled session start is paused if one is set up'
+    : orphanedSchedule
+      ? '. Its cloud scheduled session start cannot be paused without a working login, so turn it off in Claude'
+      : '';
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    buttons: ['Remove', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+    title: 'Remove account',
+    message: `Remove "${active.name}" from the widget?`,
+    detail: `Its saved login is deleted from this computer${scheduleNote}. Your Claude account is not affected.`
+  });
+  if (response !== 0 || accounts.getActive()?.id !== active.id) return;
+  try {
+    if (!active.needsLogin) await sessionStarter.disableForAccountChange();
+  } catch (error) {
+    if (Notification.isSupported()) new Notification({ title: 'Account not removed', body: error.message }).show();
+    return;
+  }
+  if (!(await logOutActiveAccount())) mainWindow.webContents.send('session-expired');
+}
+
+// The migrated first account has no name until Claude has been asked for one.
+async function nameActiveAccount() {
+  const active = accounts.getActive();
+  if (!active || active.name || !store.get('organizationId')) return;
+  try {
+    const data = await fetchViaWindow('https://claude.ai/api/organizations', { partition: active.partition });
+    const organizations = chatOrganizations(data);
+    if (organizations.length && accounts.getActive()?.id === active.id) {
+      accounts.updateActive({ name: defaultName(organizations, 'Account 1'), organizations });
+      applyTrayMenu();
+    }
+  } catch (error) {
+    debugLog('Could not look up an account name:', error.message.split(':')[0]);
+  }
+}
+
+function accountSummary() {
+  const activeId = accounts.getActive()?.id;
+  return {
+    open: store.get('accountBarOpen', false),
+    accounts: accounts.list().map((a, i) => {
+      const name = a.name || `Account ${i + 1}`;
+      // Only worth flagging when there is more than one account to tell apart
+      const needsLogin = !!a.needsLogin && accounts.list().length > 1;
+      return { id: a.id, name, initials: initials(name), color: a.color, active: a.id === activeId, needsLogin };
+    })
+  };
+}
+
+ipcMain.handle('get-account-summary', async () => {
+  await nameActiveAccount();
+  return accountSummary();
+});
+
+ipcMain.handle('set-account-bar-open', (event, open) => {
+  store.set('accountBarOpen', !!open);
+});
+
+// One checkable entry per account, shared by the title bar and tray menus.
+// Clicking toggles the native checkmark, so long-lived menus rebuild afterwards.
+function accountMenuItems(afterClick = () => {}) {
+  return accountSummary().accounts.map(a => ({
+    label: a.name.replace(/&/g, '&&') + (a.needsLogin ? ' (sign-in needed)' : ''),
+    type: 'checkbox',
+    checked: a.active,
+    click: () => switchAccount(a.id)
+      .catch(error => console.error('Account switch failed:', error.message))
+      .finally(afterClick)
+  }));
+}
+
+// A native menu can extend past the small widget window.
+ipcMain.on('show-account-menu', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  Menu.buildFromTemplate([
+    ...accountMenuItems(),
+    { type: 'separator' },
+    { label: 'Add account…', click: () => mainWindow.webContents.send('add-account-requested') },
+    { label: 'Rename account…', click: () => mainWindow.webContents.send('rename-account-requested') },
+    { label: 'Remove account…', click: () => confirmRemoveAccount().catch(error => console.error('Account removal failed:', error.message)) }
+  ]).popup({ window: mainWindow });
+});
+
+ipcMain.handle('rename-account', async (event, name) => {
+  if (String(name || '').trim()) accounts.updateActive({ name });
+  await showActiveAccount();
+});
+
+ipcMain.handle('begin-add-account', async () => {
+  await cancelPendingAccount();
+  accounts.syncFromStore();
+  pendingAccount = accounts.createDraft();
+});
+
+ipcMain.handle('cancel-add-account', async () => {
+  await cancelPendingAccount();
+  await showActiveAccount();
+});
+
+ipcMain.handle('confirm-add-account', async (event, { name, sessionKey, organizationId, organizations }) => {
+  if (!pendingAccount) throw new Error('No account is being added.');
+  if (sessionStarter.busy) throw new Error('A session starter operation is in progress. Please try again shortly.');
+  const key = safeStorage.isEncryptionAvailable()
+    ? { sessionKey_encrypted: safeStorage.encryptString(sessionKey).toString('base64') }
+    : { sessionKey };
+  accounts.add(pendingAccount, { name, organizationId, organizations, ...key });
+  pendingAccount = null;
+  await showActiveAccount();
+});
+
+ipcMain.handle('save-credentials', async (event, { sessionKey, organizationId, organizations }) => {
   if (store.get('organizationId') && organizationId !== store.get('organizationId')) {
     await sessionStarter.disableForAccountChange();
   }
@@ -1551,6 +1770,13 @@ ipcMain.handle('save-credentials', async (event, { sessionKey, organizationId })
   if (organizationId) {
     store.set('organizationId', organizationId);
   }
+  accounts.syncFromStore();
+  accounts.updateActive({ organizations, needsLogin: false });
+  const active = accounts.getActive();
+  if (active && !active.name && organizations?.length) {
+    accounts.updateActive({ name: defaultName(organizations, 'Account 1') });
+  }
+  applyTrayMenu();
   // Also set cookie in Electron session for window-based fetching
   await setSessionCookie(sessionKey);
   return true;
@@ -1558,32 +1784,27 @@ ipcMain.handle('save-credentials', async (event, { sessionKey, organizationId })
 
 ipcMain.handle('delete-credentials', async () => {
   await sessionStarter.disableForAccountChange();
-  store.delete('sessionKey');
-  store.delete('sessionKey_encrypted');
-  store.delete('organizationId');
-  // Remove all Claude.ai cookies
-  const cookies = await session.defaultSession.cookies.get({ url: 'https://claude.ai' });
-  for (const cookie of cookies) {
-    await session.defaultSession.cookies.remove('https://claude.ai', cookie.name);
-  }
-  // Clear any cached data from the Electron session (storage, cache)
-  // so nothing lingers on shared machines
-  await session.defaultSession.clearStorageData({
-    storages: ['localstorage', 'sessionstorage', 'cachestorage'],
-    origin: 'https://claude.ai'
-  });
-  return true;
+  return { switched: await logOutActiveAccount() };
 });
+
+// Organizations usable by the widget, from /api/organizations.
+function chatOrganizations(data) {
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter(org => org.capabilities && org.capabilities.includes('chat'))
+    .map(org => ({ id: org.uuid || org.id, name: org.name, isTeam: org.raven_type === 'team' }));
+}
 
 // Validate a sessionKey by fetching org ID via hidden BrowserWindow
 ipcMain.handle('validate-session-key', async (event, sessionKey) => {
   debugLog(`Validating session key (length: ${sessionKey ? sessionKey.length : 0})`);
+  const partition = loginPartition();
   try {
     // Set the cookie in Electron's session first
-    await setSessionCookie(sessionKey);
+    await setSessionCookie(sessionKey, partition);
 
     // Fetch organizations using hidden BrowserWindow (bypasses Cloudflare)
-    const data = await fetchViaWindow('https://claude.ai/api/organizations');
+    const data = await fetchViaWindow('https://claude.ai/api/organizations', { partition });
 
     if (data && Array.isArray(data) && data.length > 0) {
       // Filter to orgs with 'chat' capability (excludes API-only orgs)
@@ -1601,14 +1822,23 @@ ipcMain.handle('validate-session-key', async (event, sessionKey) => {
       
       debugLog(`Session key validated, found ${chatOrgs.length} chat org(s), default org ID:`, orgId);
       
-      return { 
-        success: true, 
+      const organizations = chatOrganizations(data);
+      const organizationIds = organizations.map(o => o.id);
+      if (pendingAccount && accounts.isDuplicate(organizationIds)) {
+        return { success: false, duplicate: true, error: 'That account is already added.' };
+      }
+      // Signing back in must not turn one account into a copy of another
+      const current = accountSummary().accounts.find(a => a.active);
+      if (!pendingAccount && current?.needsLogin && accounts.isDuplicate(organizationIds, current.id)) {
+        await clearClaudeSession(sessionForPartition(partition));
+        return { success: false, duplicate: true, error: 'That login belongs to another account in your list.' };
+      }
+
+      return {
+        success: true,
         organizationId: orgId,
-        organizations: chatOrgs.map(org => ({
-          id: org.uuid || org.id,
-          name: org.name,
-          isTeam: org.raven_type === 'team'
-        }))
+        organizations,
+        suggestedName: defaultName(organizations, `Account ${accounts.list().length + 1}`)
       };
     }
 
@@ -1621,7 +1851,7 @@ ipcMain.handle('validate-session-key', async (event, sessionKey) => {
   } catch (error) {
     console.error('Session key validation failed:', error.message);
     // Clean up the invalid cookie
-    await session.defaultSession.cookies.remove('https://claude.ai', 'sessionKey');
+    await sessionForPartition(partition).cookies.remove('https://claude.ai', 'sessionKey');
     return { success: false, error: error.message };
   }
 });
@@ -1894,9 +2124,12 @@ ipcMain.handle('save-settings', async (event, settings) => {
 // providers) to prevent phishing attacks. Popup windows are blocked. Current
 // URL is displayed in the window title bar for transparency.
 ipcMain.handle('detect-session-key', async () => {
+  const partition = loginPartition();
+  const loginSession = sessionForPartition(partition);
+
   // Clear any leftover sessionKey cookie
   try {
-    await session.defaultSession.cookies.remove('https://claude.ai', 'sessionKey');
+    await loginSession.cookies.remove('https://claude.ai', 'sessionKey');
   } catch (e) { /* ignore */ }
 
   return new Promise((resolve) => {
@@ -1906,7 +2139,8 @@ ipcMain.handle('detect-session-key', async () => {
       title: 'Claude Login - https://claude.ai/login',
       webPreferences: {
         nodeIntegration: false,
-        contextIsolation: true
+        contextIsolation: true,
+        partition: partition || undefined
       }
     });
 
@@ -1973,7 +2207,7 @@ ipcMain.handle('detect-session-key', async () => {
             width: 500,
             height: 650,
             autoHideMenuBar: true,
-            webPreferences: { nodeIntegration: false, contextIsolation: true }
+            webPreferences: { nodeIntegration: false, contextIsolation: true, partition: partition || undefined }
           }
         };
       }
@@ -2001,16 +2235,16 @@ ipcMain.handle('detect-session-key', async () => {
         cookie.value
       ) {
         resolved = true;
-        session.defaultSession.cookies.removeListener('changed', onCookieChanged);
+        loginSession.cookies.removeListener('changed', onCookieChanged);
         loginWin.close();
         resolve({ success: true, sessionKey: cookie.value });
       }
     };
 
-    session.defaultSession.cookies.on('changed', onCookieChanged);
+    loginSession.cookies.on('changed', onCookieChanged);
 
     loginWin.on('closed', () => {
-      session.defaultSession.cookies.removeListener('changed', onCookieChanged);
+      loginSession.cookies.removeListener('changed', onCookieChanged);
       if (!resolved) {
         resolve({ success: false, error: 'Login window closed' });
       }
@@ -2158,8 +2392,12 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
     throw new Error('Missing credentials');
   }
 
+  // Pin the account for this whole request, in case it changes mid-flight
+  const accountId = accounts.getActive()?.id;
+  const partition = accounts.activePartition();
+
   // Ensure cookie is set
-  await setSessionCookie(sessionKey);
+  await setSessionCookie(sessionKey, partition);
 
   // Conditional API polling: Only fetch overage/prepaid if the expand panel is open
   // or if compact mode is disabled (normal mode). This reduces API calls when the
@@ -2203,7 +2441,7 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
   let attempt = 0;
   while (attempt <= MAX_RETRIES) {
     try {
-      const results = await fetchMultipleViaWindow(urls);
+      const results = await fetchMultipleViaWindow(urls, { partition });
 
       // Always have usage result (first in array)
       usageResult = { status: 'fulfilled', value: results[0] };
@@ -2249,6 +2487,10 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
     }
   }
 
+  // A result for an account that is no longer active must not be stored under,
+  // or log out, the new one.
+  if (accounts.getActive()?.id !== accountId) throw new Error('AccountChanged');
+
   // Usage endpoint is mandatory
   if (usageResult.status === 'rejected') {
     const error = usageResult.reason;
@@ -2270,6 +2512,11 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
     const isBlocked = error.message.startsWith('CloudflareBlocked')
       || error.message.startsWith('CloudflareChallenge')
       || error.message.startsWith('UnexpectedHTML');
+    if (isBlocked || errorType === 'SessionExpired') {
+      // The account keeps its saved copy; switching back retries it
+      accounts.updateActive({ needsLogin: true });
+      applyTrayMenu();
+    }
     if (isBlocked) {
       store.delete('sessionKey');
       store.delete('organizationId');
@@ -2288,6 +2535,11 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
   }
 
   const data = usageResult.value;
+
+  if (accounts.getActive()?.needsLogin) {
+    accounts.updateActive({ needsLogin: false });
+    applyTrayMenu();
+  }
 
   // Normalize per-model weekly limits (e.g. Fable) from the `limits` array into
   // synthetic seven_day_<name> top-level fields BEFORE they are stored to
@@ -2421,6 +2673,9 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
 app.whenReady().then(async () => {
   // Restore session cookie if we have stored credentials
   const sessionKey = getStoredSessionKey(' on startup');
+
+  // Turns an existing login into the first account
+  accounts.syncFromStore();
 
   if (sessionKey) {
     await setSessionCookie(sessionKey);

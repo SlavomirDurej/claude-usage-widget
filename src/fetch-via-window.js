@@ -80,14 +80,15 @@ function parseResponseBody(bodyText) {
  * @param {number} options.timeoutMs - Request timeout in milliseconds (default: 30000)
  * @returns {Promise<Object>} Parsed JSON response
  */
-function fetchViaWindow(url, { timeoutMs = 30000 } = {}) {
+function fetchViaWindow(url, { timeoutMs = 30000, partition } = {}) {
   return new Promise((resolve, reject) => {
     const win = new BrowserWindow({
       width: 800,
       height: 600,
       show: false,      webPreferences: {
         nodeIntegration: false,
-        contextIsolation: true
+        contextIsolation: true,
+        partition: partition || undefined
       }
     });
 
@@ -132,7 +133,7 @@ function fetchViaWindow(url, { timeoutMs = 30000 } = {}) {
  * @param {number} options.timeoutMs - Per-request timeout in milliseconds (default: 10000)
  * @returns {Promise<Object[]>} Array of parsed JSON responses (or errors)
  */
-function fetchMultipleViaWindow(urls, { timeoutMs = 10000 } = {}) {
+function fetchMultipleViaWindow(urls, { timeoutMs = 10000, partition } = {}) {
   return new Promise((resolve, reject) => {
     const win = new BrowserWindow({
       width: 800,
@@ -140,7 +141,8 @@ function fetchMultipleViaWindow(urls, { timeoutMs = 10000 } = {}) {
       show: false,
       webPreferences: {
         nodeIntegration: false,
-        contextIsolation: true
+        contextIsolation: true,
+        partition: partition || undefined
       }
     });
 
