@@ -14,6 +14,7 @@ This file is tracked in the repo and visible to everyone.
 | `fix/close-button-behavior` | Close button hides or minimizes when stats are enabled; new circle icon and matching tooltip (Discussion #139) |
 | PR #143 (akarce) | Hide the session row for accounts without a 5-hour limit (Ultra) |
 | `fix/empty-limits-session-row` | Keep the session row for new and free accounts that return an empty limits list |
+| `fix/close-button-startup-icon` | Show the correct close button icon and tooltip at startup |
 
 ---
 
@@ -57,6 +58,16 @@ A newly added free account showed only the weekly limit. Its captured usage resp
 
 **Testing**
 On Windows, `node --test` passed 37/37, including a new case for the empty list. Ultra detection is covered by the test fixture only.
+
+---
+
+### fix/close-button-startup-icon
+
+**The close button shows the right icon from startup**
+The circle icon and tooltip added by `fix/close-button-behavior` were only applied when settings were opened or saved, so after a restart the button showed an X even though clicking it still hid to the tray. The window now sets the icon and tooltip during startup.
+
+**Testing**
+Tested on Windows from source and accepted. `node --test` passed 37/37.
 
 ---
 

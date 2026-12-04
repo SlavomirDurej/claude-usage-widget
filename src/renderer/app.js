@@ -319,6 +319,7 @@ async function init() {
     dangerThreshold = settings.dangerThreshold;
     compactSpendOpen = !!settings.compactSpendOpen;
     applyCompactSpendRow();
+    await refreshCloseButton();
 
     // Restore compact mode from saved settings
     if (settings.compactMode) {
