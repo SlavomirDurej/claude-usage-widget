@@ -16,6 +16,21 @@ test('suggested names drop email domains and organization suffixes', () => {
   assert.equal(defaultName([{ name: 'A very long organization name indeed' }], 'x').length <= 20, true);
 });
 
+test('a sign-in flag stays on one account, and re-login ignores that account when checking duplicates', () => {
+  const { accounts } = setup({ organizationId: 'org1', sessionKey: 'k1' });
+  const first = accounts.syncFromStore();
+  const second = accounts.add(accounts.createDraft(), { name: 'two', organizationId: 'org2', sessionKey: 'k2' });
+  accounts.updateActive({ needsLogin: true });
+  accounts.updateActive({ name: 'renamed' });
+  assert.equal(accounts.getActive().needsLogin, true);
+  assert.equal(accounts.list()[0].needsLogin, undefined);
+  assert.equal(accounts.isDuplicate(['org2'], second.id), false);
+  assert.equal(accounts.isDuplicate(['org1'], second.id), true);
+  assert.notEqual(first.id, second.id);
+  accounts.updateActive({ needsLogin: false });
+  assert.equal('needsLogin' in accounts.getActive(), false);
+});
+
 test('names are trimmed and a repeated login is detected', () => {
   const { accounts } = setup({ organizationId: 'org1', sessionKey: 'k1' });
   accounts.syncFromStore();

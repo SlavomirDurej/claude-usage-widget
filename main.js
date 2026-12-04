@@ -1635,6 +1635,15 @@ async function logOutActiveAccount() {
 async function confirmRemoveAccount() {
   const active = accountSummary().accounts.find(a => a.active);
   if (!active) return;
+  // Without a working login a cloud schedule cannot be paused; say so instead.
+  const schedule = sessionStarter.read(accounts.getActive().organizationId);
+  const orphanedSchedule = active.needsLogin &&
+    ((schedule.config?.enabled && schedule.config.mode === 'cloud') || schedule.cloudMayBeEnabled || schedule.creationPending);
+  const scheduleNote = !active.needsLogin
+    ? ', and its scheduled session start is paused if one is set up'
+    : orphanedSchedule
+      ? '. Its cloud scheduled session start cannot be paused without a working login, so turn it off in Claude'
+      : '';
   const { response } = await dialog.showMessageBox(mainWindow, {
     type: 'warning',
     buttons: ['Remove', 'Cancel'],
@@ -1643,11 +1652,11 @@ async function confirmRemoveAccount() {
     noLink: true,
     title: 'Remove account',
     message: `Remove "${active.name}" from the widget?`,
-    detail: 'Its saved login is deleted from this computer, and its scheduled session start is paused if one is set up. Your Claude account is not affected.'
+    detail: `Its saved login is deleted from this computer${scheduleNote}. Your Claude account is not affected.`
   });
   if (response !== 0 || accounts.getActive()?.id !== active.id) return;
   try {
-    await sessionStarter.disableForAccountChange();
+    if (!active.needsLogin) await sessionStarter.disableForAccountChange();
   } catch (error) {
     if (Notification.isSupported()) new Notification({ title: 'Account not removed', body: error.message }).show();
     return;
@@ -1677,7 +1686,9 @@ function accountSummary() {
     open: store.get('accountBarOpen', false),
     accounts: accounts.list().map((a, i) => {
       const name = a.name || `Account ${i + 1}`;
-      return { id: a.id, name, initials: initials(name), color: a.color, active: a.id === activeId };
+      // Only worth flagging when there is more than one account to tell apart
+      const needsLogin = !!a.needsLogin && accounts.list().length > 1;
+      return { id: a.id, name, initials: initials(name), color: a.color, active: a.id === activeId, needsLogin };
     })
   };
 }
@@ -1695,7 +1706,7 @@ ipcMain.handle('set-account-bar-open', (event, open) => {
 // Clicking toggles the native checkmark, so long-lived menus rebuild afterwards.
 function accountMenuItems(afterClick = () => {}) {
   return accountSummary().accounts.map(a => ({
-    label: a.name.replace(/&/g, '&&'),
+    label: a.name.replace(/&/g, '&&') + (a.needsLogin ? ' (sign-in needed)' : ''),
     type: 'checkbox',
     checked: a.active,
     click: () => switchAccount(a.id)
@@ -1760,11 +1771,12 @@ ipcMain.handle('save-credentials', async (event, { sessionKey, organizationId, o
     store.set('organizationId', organizationId);
   }
   accounts.syncFromStore();
-  accounts.updateActive({ organizations });
+  accounts.updateActive({ organizations, needsLogin: false });
   const active = accounts.getActive();
   if (active && !active.name && organizations?.length) {
     accounts.updateActive({ name: defaultName(organizations, 'Account 1') });
   }
+  applyTrayMenu();
   // Also set cookie in Electron session for window-based fetching
   await setSessionCookie(sessionKey);
   return true;
@@ -1811,8 +1823,15 @@ ipcMain.handle('validate-session-key', async (event, sessionKey) => {
       debugLog(`Session key validated, found ${chatOrgs.length} chat org(s), default org ID:`, orgId);
       
       const organizations = chatOrganizations(data);
-      if (pendingAccount && accounts.isDuplicate(organizations.map(o => o.id))) {
-        return { success: false, error: 'That account is already added.' };
+      const organizationIds = organizations.map(o => o.id);
+      if (pendingAccount && accounts.isDuplicate(organizationIds)) {
+        return { success: false, duplicate: true, error: 'That account is already added.' };
+      }
+      // Signing back in must not turn one account into a copy of another
+      const current = accountSummary().accounts.find(a => a.active);
+      if (!pendingAccount && current?.needsLogin && accounts.isDuplicate(organizationIds, current.id)) {
+        await clearClaudeSession(sessionForPartition(partition));
+        return { success: false, duplicate: true, error: 'That login belongs to another account in your list.' };
       }
 
       return {
@@ -2493,6 +2512,11 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
     const isBlocked = error.message.startsWith('CloudflareBlocked')
       || error.message.startsWith('CloudflareChallenge')
       || error.message.startsWith('UnexpectedHTML');
+    if (isBlocked || errorType === 'SessionExpired') {
+      // The account keeps its saved copy; switching back retries it
+      accounts.updateActive({ needsLogin: true });
+      applyTrayMenu();
+    }
     if (isBlocked) {
       store.delete('sessionKey');
       store.delete('organizationId');
@@ -2511,6 +2535,11 @@ ipcMain.handle('fetch-usage-data', async (event, options = {}) => {
   }
 
   const data = usageResult.value;
+
+  if (accounts.getActive()?.needsLogin) {
+    accounts.updateActive({ needsLogin: false });
+    applyTrayMenu();
+  }
 
   // Normalize per-model weekly limits (e.g. Fable) from the `limits` array into
   // synthetic seven_day_<name> top-level fields BEFORE they are stored to

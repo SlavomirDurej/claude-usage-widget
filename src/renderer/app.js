@@ -205,6 +205,10 @@ async function refreshAccountBar() {
     // On the login screen the bar only helps if there is another account to pick
     const visible = !accountScreenOpen() && !!active && (loggedIn || summary.accounts.length > 1);
     elements.accountBar.hidden = !visible;
+    if (!loggedIn && !accountScreenOpen()) {
+        document.querySelector('#loginStep1 .step-text h3').textContent =
+            active?.needsLogin ? `Sign in to ${active.name} again` : 'Connect to Claude.ai';
+    }
     if (!visible) return;
     elements.accountBar.classList.toggle('open', summary.open);
     elements.accountBar.classList.toggle('multi', summary.accounts.length > 1);
@@ -223,18 +227,10 @@ async function toggleAccountBar() {
 
 // Reuses the login screen. Cancelling or finishing reloads the window, which
 // restores compact mode and everything else from saved settings.
-function openAccountScreen() {
-    if (isCompactMode) {
-        window.electronAPI.setCompactMode(false);
-        elements.compactContent.style.display = 'none';
-    }
-    showLoginRequired();
-}
-
 async function startAddAccount() {
     await window.electronAPI.beginAddAccount();
     addingAccount = true;
-    openAccountScreen();
+    showLoginRequired();
     elements.autoDetectError.textContent = '';
     document.querySelector('#loginStep1 .step-text h3').textContent = 'Add a Claude account';
     elements.cancelAddBtn.style.display = 'block';
@@ -263,7 +259,7 @@ async function startRenameAccount() {
     const active = (await window.electronAPI.getAccountSummary()).accounts.find(a => a.active);
     if (!active) return;
     renamingAccount = true;
-    openAccountScreen();
+    showLoginRequired();
     document.querySelector('#loginStep3 h3').textContent = 'Rename account';
     elements.accountNameBtn.textContent = 'Save';
     elements.cancelAddBtn.textContent = 'Cancel';
@@ -704,7 +700,7 @@ async function handleAutoDetect() {
             await fetchUsageData();
             startAutoUpdate();
         } else {
-            elements.autoDetectError.textContent = addingAccount && validation.error
+            elements.autoDetectError.textContent = (addingAccount || validation.duplicate) && validation.error
                 ? validation.error
                 : 'Session invalid. Try again or use Manual →';
         }
@@ -1677,7 +1673,16 @@ function updateTimer(timerElement, textElement, resetsAt, totalMinutes) {
 }
 
 // UI State Management
+// Set while compact mode is temporarily widened for a login or account screen
+let widenedForLogin = false;
+
 function showLoginRequired() {
+    // The login screen needs the full-width window
+    if (isCompactMode) {
+        widenedForLogin = true;
+        window.electronAPI.setCompactMode(false);
+        elements.compactContent.style.display = 'none';
+    }
     elements.loadingContainer.style.display = 'none';
     elements.loginContainer.style.display = 'flex';
     elements.noUsageContainer.style.display = 'none';
@@ -1725,6 +1730,10 @@ function showMainContent() {
         elements.mainContent.style.display = 'block';
     }
     elements.compactContent.style.display = isCompactMode ? 'flex' : 'none';
+    if (widenedForLogin) {
+        widenedForLogin = false;
+        if (isCompactMode) window.electronAPI.setCompactMode(true);
+    }
     // Always show collapse chevron here — applyCompactMode hides it when needed
     if (elements.compactCollapseBtn) {
         elements.compactCollapseBtn.style.display = isCompactMode ? 'none' : 'flex';

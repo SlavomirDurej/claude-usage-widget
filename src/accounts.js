@@ -102,21 +102,23 @@ function createAccounts({ store, makeId = randomUUID }) {
     return { id, partition: list().length ? `persist:account-${id}` : null };
   }
 
-  // Change details (name, organization list) of the active account.
-  function updateActive({ name, organizations }) {
+  // Change details (name, organization list, sign-in state) of the active account.
+  function updateActive({ name, organizations, needsLogin }) {
     const active = getActive();
     if (!active) return null;
     const updated = { ...active };
     if (name !== undefined) updated.name = cleanName(name);
     if (organizations?.length) updated.organizations = organizations;
+    if (needsLogin) updated.needsLogin = true;
+    else if (needsLogin === false) delete updated.needsLogin;
     store.set('accounts', list().map(a => (a.id === updated.id ? updated : a)));
     return updated;
   }
 
   // True when a login returns exactly the organizations of a stored account.
-  function isDuplicate(organizationIds) {
+  function isDuplicate(organizationIds, exceptId) {
     const wanted = [...organizationIds].sort().join();
-    return list().some(a =>
+    return list().some(a => a.id !== exceptId &&
       (a.organizations?.map(o => o.id) || [a.organizationId]).sort().join() === wanted);
   }
 
