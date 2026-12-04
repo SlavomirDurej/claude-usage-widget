@@ -77,7 +77,7 @@ After logging in, the widget shows:
 - Tucks the widget away — by default the tray/taskbar icon stays visible as your way back in; enable "Hide from taskbar" in Settings to hide fully to the system tray instead
 
 **Closing:**
-- Click the X (or Alt+F4) to quit the app entirely
+- Click the X to quit the app. With tray or taskbar stats on, the button shows a circle and hides or minimizes instead; Alt+F4 always quits
 
 **Settings:**
 - Click the gear icon (⚙️) to customize:

@@ -44,7 +44,7 @@ Thank you for your interest in contributing! This guide will help you set up you
 - Drag widget around screen
 - Refresh button updates data
 - Minimize tucks away (taskbar/tray icon stays visible as the way back in, unless "Hide from taskbar" is on)
-- Close (X, Alt+F4, or "Close window") fully quits the app
+- The title bar close button hides or minimizes when tray or taskbar stats are on, and quits otherwise; Alt+F4 and "Close window" always quit
 - Right-click tray icon shows menu, "Exit" fully quits
 - System tray usage indicators (dual icons on Windows)
 - Taskbar usage icon (Windows, opt-in — split session/weekly panels on the taskbar icon)
@@ -205,7 +205,7 @@ app.whenReady().then(() => {
 - [ ] Data refreshes correctly
 - [ ] Tray icons display properly
 - [ ] Taskbar icon displays properly (Windows, if enabled)
-- [ ] Close (X/Alt+F4) fully quits; minimize keeps a tray/taskbar icon as the way back in
+- [ ] Close button hides/minimizes with tray or taskbar stats on and quits otherwise; Alt+F4 always quits; minimize keeps a tray/taskbar icon as the way back in
 - [ ] Settings persist across restarts
 - [ ] Logout clears session
 - [ ] Auto-update check works
