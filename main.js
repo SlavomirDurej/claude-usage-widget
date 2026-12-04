@@ -1205,7 +1205,7 @@ function updateTaskbarIcon(usageData) {
 }
 
 function getStaticTrayIconPath() {
-  return path.join(__dirname, process.platform === 'darwin' ? 'assets/tray-icon-mac.png' : process.platform === 'linux' ? 'assets/tray-icon-linux.png' : 'assets/tray-icon.png');
+  return path.join(__dirname, process.platform === 'darwin' ? 'assets/tray-icon-mac.png' : process.platform === 'linux' ? 'assets/tray-icon-linux.png' : 'assets/icon.ico');
 }
 
 function createTray(usageData = store.get('latestUsageData')) {
