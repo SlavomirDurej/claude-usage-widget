@@ -15,6 +15,7 @@ This file is tracked in the repo and visible to everyone.
 | PR #143 (akarce) | Hide the session row for accounts without a 5-hour limit (Ultra) |
 | `fix/empty-limits-session-row` | Keep the session row for new and free accounts that return an empty limits list |
 | `fix/close-button-startup-icon` | Show the correct close button icon and tooltip at startup |
+| `fix/tray-idle-logo` | Use the app logo for the idle tray icon on Windows |
 
 ---
 
@@ -68,6 +69,19 @@ The circle icon and tooltip added by `fix/close-button-behavior` were only appli
 
 **Testing**
 Tested on Windows from source and accepted. `node --test` passed 37/37.
+
+---
+
+### fix/tray-idle-logo
+
+**The idle tray icon on Windows is the app logo**
+Before the first usage figures arrive, the Windows tray icons showed a white robot (`assets/tray-icon.png`). They now use the app logo (`assets/icon.ico`). The macOS and Linux idle icons already showed the logo.
+
+**Testing**
+Tested on Windows from source: the logo showed briefly at startup before the figures.
+
+**Release day**
+`assets/tray-icon.png` is no longer used by the app; CONTRIBUTING still lists it.
 
 ---
 
