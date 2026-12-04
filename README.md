@@ -188,7 +188,7 @@ npm start
 - **Refresh** — Click the refresh icon to update data immediately
 - **Graph** — Click the graph icon to toggle usage history
 - **Minimize** — Click the minus icon to tuck the widget away. By default it minimizes normally (the taskbar/tray icon stays visible as the way back in); with "Hide from taskbar" on, it hides fully to the system tray instead.
-- **Close** — Click the X to close the app entirely (same as Alt+F4, or "Close window" from the taskbar icon's right-click menu)
+- **Close** — The title bar button shows an X when it will quit the app. With tray or taskbar stats enabled it shows a circle and hides to the tray or minimizes instead. Alt+F4, "Close window" from the taskbar icon's right-click menu, and the tray Exit item always quit
 
 ### System Tray
 
@@ -347,6 +347,7 @@ Special thanks to these contributors who have improved the widget:
 - [@williamvdev](https://github.com/williamvdev) - Identified the Linux/Wayland second tray icon issue (issue #119), and found and fixed the AppImage relaunch crash it later caused (PR #123)
 - [@morgan-heimbeck](https://github.com/morgan-heimbeck) - Profile name shown in the title bar and tray tooltips (PR #130)
 - [@ijaehun](https://github.com/ijaehun) - Fixed Google sign-in failing in the login window, plus country-domain sign-in support (PR #133)
+- [@akarce](https://github.com/akarce) - Hid the session row for accounts without a 5-hour limit (PR #143)
 
 ---
 
