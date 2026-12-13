@@ -87,15 +87,17 @@ After logging in, the widget shows:
   - Auto-refresh interval
   - Organization (if you have Teams + Personal accounts)
 
-## System Tray Icons (Windows)
+## System Tray Icons (Windows/Linux)
 
-Two small icons in your system tray show usage at a glance:
+On Windows, two small icons in your system tray show usage at a glance:
 
-- **Left (blue):** Weekly usage percentage
-- **Right (purple):** Session usage percentage
+- **Left (purple):** Session usage percentage
+- **Right (blue):** Weekly usage percentage
 - **Red X:** Appears when usage reaches 99-100%
 
 Hover over icons to see exact percentages.
+
+On Linux with GNOME, a single wider icon shows both values instead, in the same order: session (purple) on the left, weekly (blue) on the right, with the same colors and X. Its tooltip lists both percentages and reset times. Accounts without a 5-hour limit see only the weekly value. Other Linux desktops (such as KDE) show the two separate icons, but the desktop decides their order.
 
 ## Taskbar Icon (Windows, opt-in)
 

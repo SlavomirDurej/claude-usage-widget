@@ -3,7 +3,9 @@ const { app, BrowserWindow, ipcMain, Tray, Menu, session, shell, Notification, s
 // Linux/Wayland: force Xwayland compat mode so the second system tray icon
 // (weekly) renders — Electron only gives the *first* Tray() instance real
 // StatusNotifierItem support; later ones fall back to GtkStatusIcon, which
-// doesn't work under native Wayland (Issue #119). Done via a one-time
+// doesn't work under native Wayland (Issue #119). GNOME uses a single
+// combined tray icon instead (see SINGLE_TRAY_ICON), but the relaunch still
+// covers the two-icon tray on KDE and other desktops. Done via a one-time
 // self-relaunch with a real argv flag, not app.commandLine.appendSwitch()
 // — Chromium picks its Ozone backend before appendSwitch() would take
 // effect. Linux/Wayland only; X11, Windows, and macOS are untouched.
@@ -304,8 +306,20 @@ function debugLog(...args) {
 const CHROME_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 let mainWindow = null;
-let sessionTray = null;  // Tray icon for Session usage
-let weeklyTray = null;   // Tray icon for Weekly usage
+let sessionTray = null;  // Tray icon for Session usage (never created on GNOME)
+let weeklyTray = null;   // Tray icon for Weekly usage (on GNOME: the single combined icon)
+
+// Electron on Linux registers only the first Tray of a process as a
+// StatusNotifierItem (AppIndicator). Any further Tray falls back to a legacy
+// XEmbed icon (see Issue #119 and the Xwayland relaunch at the top of this
+// file). KDE's xembed-sni-proxy renders that fallback fine, but GNOME's
+// AppIndicator extension scales/crops the XEmbed window into a zoomed-in,
+// blurry square whose size changes between runs. So GNOME gets one wide icon
+// with both percentages instead, kept in weeklyTray (the icon that always
+// exists, also for accounts without a 5-hour limit). Other desktops keep two
+// icons: their trays may shrink a wide icon into a square slot.
+const SINGLE_TRAY_ICON = process.platform === 'linux'
+  && (process.env.XDG_CURRENT_DESKTOP || '').split(':').some((d) => d.toUpperCase() === 'GNOME');
 
 // Set on 'before-quit', which fires before any window's 'close' event on
 // every genuine quit path (Exit menu item, Cmd+Q, OS shutdown). Without
@@ -1155,6 +1169,79 @@ function generateTaskbarIcon(sessionPercent, weeklyPercent, warnThreshold, dange
 }
 
 /**
+ * Combined tray icon geometry (GNOME, see SINGLE_TRAY_ICON). Two 22x16 panels
+ * with a transparent gap. Width >= 1.5x height matters: GNOME's AppIndicator
+ * extension then draws the image at its native pixel size instead of
+ * squeezing it into the square panel-icon slot. 16px is GNOME's panel icon size.
+ */
+const COMBINED_TRAY_PANEL_WIDTH = 22;
+const COMBINED_TRAY_HEIGHT = 16;
+const COMBINED_TRAY_GAP = 2;
+const COMBINED_TRAY_WIDTH = COMBINED_TRAY_PANEL_WIDTH * 2 + COMBINED_TRAY_GAP;
+
+/**
+ * Draw one percentage panel of the combined tray icon at 1:1 pixel scale
+ */
+function drawTrayPanel(buffer, width, height, panelX, panelWidth, percent, bgColor) {
+  fillRect(buffer, width, height, panelX, 0, panelWidth, height, bgColor);
+
+  const white = { r: 255, g: 255, b: 255, a: 255 };
+
+  // 99%+ shows an X instead of a number, same as the two-icon tray
+  if (percent >= 99) {
+    drawXGlyph(buffer, width, height, panelX + panelWidth / 2, height / 2, 5, 2, white);
+    return;
+  }
+
+  const text = Math.round(percent).toString();
+  const useNarrow = text.length >= 3;
+  const charWidth = useNarrow ? 6 : 8;
+  const gap = useNarrow ? 0 : 1;
+  const totalWidth = text.length * charWidth + (text.length - 1) * gap;
+  let x = panelX + Math.floor((panelWidth - totalWidth) / 2);
+  const y = Math.floor((height - 11) / 2);
+
+  for (const char of text) {
+    drawChar(buffer, width, height, char, x, y, white, useNarrow);
+    x += charWidth + gap;
+  }
+}
+
+/**
+ * Generate the single GNOME tray icon: session panel left, weekly panel right
+ * (same order as the Windows tray and taskbar icons), each colored by its own
+ * thresholds (red when maxed, like the X icon). Without a 5-hour limit the
+ * weekly panel fills the whole icon, like the taskbar icon; the width stays the
+ * same so GNOME keeps drawing it at native size.
+ * @param {boolean} [weeklyOnly] - No 5-hour session limit (Ultra)
+ * @returns {NativeImage} Generated tray icon
+ */
+function generateCombinedTrayIcon(sessionPercent, weeklyPercent, warnThreshold, dangerThreshold, weeklyOnly = false) {
+  const width = COMBINED_TRAY_WIDTH;
+  const height = COMBINED_TRAY_HEIGHT;
+  const buffer = Buffer.alloc(width * height * 4); // zero-filled = transparent gap
+  const maxedColor = { r: 220, g: 53, b: 69 }; // #dc3545, same red as the tray X
+
+  const weeklyColor = weeklyPercent >= 99
+    ? maxedColor
+    : getBackgroundColor(weeklyPercent, false, warnThreshold, dangerThreshold);
+
+  if (weeklyOnly) {
+    drawTrayPanel(buffer, width, height, 0, width, weeklyPercent, weeklyColor);
+    return nativeImage.createFromBuffer(buffer, { width, height });
+  }
+
+  const sessionColor = sessionPercent >= 99
+    ? maxedColor
+    : getBackgroundColor(sessionPercent, true, warnThreshold, dangerThreshold);
+
+  drawTrayPanel(buffer, width, height, 0, COMBINED_TRAY_PANEL_WIDTH, sessionPercent, sessionColor);
+  drawTrayPanel(buffer, width, height, COMBINED_TRAY_PANEL_WIDTH + COMBINED_TRAY_GAP, COMBINED_TRAY_PANEL_WIDTH, weeklyPercent, weeklyColor);
+
+  return nativeImage.createFromBuffer(buffer, { width, height });
+}
+
+/**
  * Tracks what's currently drawn on mainWindow's taskbar icon so repeated
  * calls that would produce the same result skip the native setIcon() call
  * entirely, instead of hammering it every poll (every 15s in the stress
@@ -1242,6 +1329,9 @@ function trayOwner() {
   return [profileName, account].filter(Boolean).join(' / ');
 }
 
+// The weekly tray is the single combined icon on GNOME (see SINGLE_TRAY_ICON)
+const WEEKLY_TRAY_KIND = SINGLE_TRAY_ICON ? 'Session & Weekly' : 'Weekly';
+
 function idleTrayTooltip(kind) {
   const owner = trayOwner();
   return owner ? `${kind} Usage — ${owner}` : `${kind} Usage`;
@@ -1306,7 +1396,7 @@ function applyTrayMenu() {
 // After an account change, drop the previous account's numbers right away so
 // they never show under the new name while (or if) the next fetch is pending.
 function resetTrayIdentity() {
-  for (const [tray, kind] of [[weeklyTray, 'Weekly'], [sessionTray, 'Session']]) {
+  for (const [tray, kind] of [[weeklyTray, WEEKLY_TRAY_KIND], [sessionTray, 'Session']]) {
     if (!tray || tray.isDestroyed()) continue;
     tray.setImage(getStaticTrayIconPath());
     tray.setToolTip(idleTrayTooltip(kind));
@@ -1322,8 +1412,9 @@ function createTray(usageData = store.get('latestUsageData')) {
   }
 
   // Accounts without a 5-hour limit (Ultra) get the weekly icon only; a
-  // session icon there would be a permanent 0 with nothing to show.
-  const wantSessionTray = !isSessionLimitRemoved(usageData);
+  // session icon there would be a permanent 0 with nothing to show. GNOME
+  // never gets a separate session icon: the weekly tray is the combined one.
+  const wantSessionTray = !SINGLE_TRAY_ICON && !isSessionLimitRemoved(usageData);
 
   // Rebuild from a clean state if the live icons don't match the wanted set
   // (one of the two survived, or the account gained/lost its 5-hour limit).
@@ -1335,17 +1426,21 @@ function createTray(usageData = store.get('latestUsageData')) {
   try {
     const staticIconPath = getStaticTrayIconPath();
     
-    // Create Weekly tray icon FIRST (left position, blue)
+    // Create Weekly tray icon FIRST (blue). Windows puts newer tray icons to
+    // the left, so it ends up on the RIGHT there. On GNOME this is the single
+    // combined icon (session left, weekly right).
     weeklyTray = new Tray(staticIconPath);
-    weeklyTray.setToolTip(idleTrayTooltip('Weekly'));
+    weeklyTray.setToolTip(idleTrayTooltip(WEEKLY_TRAY_KIND));
 
-    // Create Session tray icon SECOND (right position, purple)
+    // Create Session tray icon SECOND (purple), which ends up on the LEFT on Windows
     if (wantSessionTray) {
       sessionTray = new Tray(staticIconPath);
       sessionTray.setToolTip(idleTrayTooltip('Session'));
     }
 
-    logger.log(wantSessionTray ? 'Tray created (session + weekly icons)' : 'Tray created (weekly icon only, no 5-hour limit)');
+    logger.log(SINGLE_TRAY_ICON
+      ? 'Tray created (single combined icon)'
+      : wantSessionTray ? 'Tray created (session + weekly icons)' : 'Tray created (weekly icon only, no 5-hour limit)');
 
     applyTrayMenu();
 
@@ -1469,7 +1564,10 @@ function updateTrayIcon(usageData) {
 
   // Recreate tray icons if they were destroyed, or if the account gained or
   // lost its 5-hour limit (createTray() leaves the session icon out then).
-  const wantSessionTray = !isSessionLimitRemoved(usageData);
+  // On GNOME there's only ever the combined weekly tray, so a lost 5-hour
+  // limit doesn't recreate it - the icon is just redrawn below.
+  const sessionLimitRemoved = isSessionLimitRemoved(usageData);
+  const wantSessionTray = !SINGLE_TRAY_ICON && !sessionLimitRemoved;
   const hasLiveSessionTray = !!sessionTray && !sessionTray.isDestroyed();
   if (!weeklyTray || weeklyTray.isDestroyed() || hasLiveSessionTray !== wantSessionTray) {
     createTray(usageData);
@@ -1488,8 +1586,36 @@ function updateTrayIcon(usageData) {
   const weeklyPercent = usageData?.seven_day?.utilization || 0;
   const weeklyResetsAt = usageData?.seven_day?.resets_at;
 
+  if (SINGLE_TRAY_ICON) {
+    try {
+      if (weeklyTray && !weeklyTray.isDestroyed()) {
+        weeklyTray.setImage(generateCombinedTrayIcon(sessionPercent, weeklyPercent, warnThreshold, dangerThreshold, sessionLimitRemoved));
+        // Same order as the icon's panels: session first, then weekly.
+        // No session line for accounts without a 5-hour limit.
+        const lines = [];
+        const owner = trayOwner();
+        if (owner) lines.push(owner);
+        if (!sessionLimitRemoved) {
+          let sessionLine = `Session: ${Math.round(sessionPercent)}%`;
+          const sessionResetTime = formatResetTime(sessionResetsAt, timeFormat, false);
+          if (sessionResetTime) sessionLine += ` (resets ${sessionResetTime})`;
+          lines.push(sessionLine);
+        }
+        let weeklyLine = `Weekly: ${Math.round(weeklyPercent)}%`;
+        const weeklyResetTime = formatResetTime(weeklyResetsAt, timeFormat, true);
+        if (weeklyResetTime) weeklyLine += ` (resets ${weeklyResetTime})`;
+        lines.push(weeklyLine);
+        weeklyTray.setToolTip(lines.join('\n'));
+      }
+    } catch (error) {
+      console.error('Failed to update tray icon:', error);
+      logger.debugLog(`Failed to update tray icon: ${error.message}`);
+    }
+    return;
+  }
+
   try {
-    // Generate Weekly icon (blue background) - LEFT position
+    // Generate Weekly icon (blue background) - RIGHT position on Windows
     let weeklyIcon;
     if (weeklyPercent >= 99) {
       weeklyIcon = generateRedXIcon();
@@ -1512,7 +1638,7 @@ function updateTrayIcon(usageData) {
     // session icon, so there's nothing to draw.
     if (!wantSessionTray) return;
 
-    // Generate Session icon (purple background) - RIGHT position
+    // Generate Session icon (purple background) - LEFT position on Windows
     let sessionIcon;
     if (sessionPercent >= 99) {
       sessionIcon = generateRedXIcon();
