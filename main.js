@@ -1273,6 +1273,19 @@ function updateTaskbarIcon(usageData) {
   }
 }
 
+// Stable per-icon GUIDs (Windows): without them Explorer identifies tray icons
+// by window handle + creation order, so every recreate looks like a new icon
+// and the "always show" setting in Taskbar settings is lost.
+const TRAY_GUID_WEEKLY = '6f1c2b7e-3a4d-4e8b-9c21-7d5e0a1b2c31';
+const TRAY_GUID_SESSION = '6f1c2b7e-3a4d-4e8b-9c21-7d5e0a1b2c32';
+function newTray(iconPath, guid) {
+  if (process.platform === 'win32') {
+    try { return new Tray(iconPath, guid); }
+    catch (error) { logger.debugLog(`Tray GUID rejected (${error.message}); falling back`); }
+  }
+  return new Tray(iconPath);
+}
+
 function createTray() {
   // Respect the tray stats setting even when createTray is called from generic refresh paths.
   if (!store.get('settings.showTrayStats', false)) {
@@ -1298,13 +1311,13 @@ function createTray() {
     
     // Create Weekly tray icon FIRST (left position, blue)
     if (wantWeekly) {
-      weeklyTray = new Tray(staticIconPath);
+      weeklyTray = newTray(staticIconPath, TRAY_GUID_WEEKLY);
       weeklyTray.setToolTip(profileName ? `Weekly Usage — ${profileName}` : 'Weekly Usage');
     }
 
     // Create Session tray icon SECOND (right position, purple)
     if (wantSession) {
-      sessionTray = new Tray(staticIconPath);
+      sessionTray = newTray(staticIconPath, TRAY_GUID_SESSION);
       sessionTray.setToolTip(profileName ? `Session Usage — ${profileName}` : (ap.sessionVisible ? 'Session Usage' : 'Claude Usage'));
     }
 
