@@ -91,6 +91,16 @@ const elements = {
     taskbarStatsHint: document.getElementById('taskbarStatsHint'),
     warnThreshold: document.getElementById('warnThreshold'),
     dangerThreshold: document.getElementById('dangerThreshold'),
+    warnColor: document.getElementById('warnColor'),
+    dangerColor: document.getElementById('dangerColor'),
+    traySessionToggle: document.getElementById('traySessionToggle'),
+    trayWeeklyToggle: document.getElementById('trayWeeklyToggle'),
+    trayBgMode: document.getElementById('trayBgMode'),
+    trayBgColor: document.getElementById('trayBgColor'),
+    trayTextMode: document.getElementById('trayTextMode'),
+    trayTextColor: document.getElementById('trayTextColor'),
+    trayIconsRow: document.getElementById('trayIconsRow'),
+    trayStyleRow: document.getElementById('trayStyleRow'),
     themeBtns: document.querySelectorAll('.theme-btn'),
     timeFormat: document.getElementById('timeFormat'),
     weeklyDateFormat: document.getElementById('weeklyDateFormat'),
@@ -401,7 +411,8 @@ function setupEventListeners() {
     // three-way relationship. All three listeners funnel into one function
     // (applyTrayTaskbarRules, defined below) instead of each toggle reaching
     // into the others directly - one place decides the resulting state.
-    elements.showTrayStatsToggle.addEventListener('change', () => applyTrayTaskbarRules('tray'));
+    elements.showTrayStatsToggle.addEventListener('change', () => { applyTrayTaskbarRules('tray'); applyTrayStyleRules(); });
+    [elements.trayBgMode, elements.trayTextMode].forEach(el => el && el.addEventListener('change', applyTrayStyleRules));
     if (elements.showTaskbarStatsToggle) {
         elements.showTaskbarStatsToggle.addEventListener('change', () => applyTrayTaskbarRules('taskbar'));
     }
@@ -2023,6 +2034,19 @@ function applyTrayTaskbarRules(source) {
     }
 }
 
+/**
+ * Fork: enable/disable tray appearance controls. Color pickers are active
+ * only in Custom mode; the whole block dims while tray stats are off.
+ */
+function applyTrayStyleRules() {
+    if (!elements.trayBgMode) return;
+    elements.trayBgColor.disabled = elements.trayBgMode.value !== 'custom';
+    elements.trayTextColor.disabled = elements.trayTextMode.value !== 'custom';
+    const off = !elements.showTrayStatsToggle.checked;
+    elements.trayIconsRow.classList.toggle('settings-col-disabled', off);
+    elements.trayStyleRow.classList.toggle('settings-col-disabled', off);
+}
+
 let starterSnapshot = null;
 // --- starter time control ---
 // The native <input type="time"> always follows the OS locale, so it cannot honor
@@ -2168,6 +2192,15 @@ async function loadSettings() {
     }
     elements.warnThreshold.value = settings.warnThreshold;
     elements.dangerThreshold.value = settings.dangerThreshold;
+    elements.warnColor.value = settings.warnColor || '#f59e0b';
+    elements.dangerColor.value = settings.dangerColor || '#ef4444';
+    elements.traySessionToggle.checked = settings.traySessionVisible !== false;
+    elements.trayWeeklyToggle.checked = settings.trayWeeklyVisible !== false;
+    elements.trayBgMode.value = settings.trayBgMode || 'auto';
+    elements.trayBgColor.value = settings.trayBgColor || '#3b82f6';
+    elements.trayTextMode.value = settings.trayTextMode || 'auto';
+    elements.trayTextColor.value = settings.trayTextColor || '#ffffff';
+    applyTrayStyleRules();
     elements.timeFormat.value = settings.timeFormat || '12h';
     renderStarterTime();
     elements.weeklyDateFormat.value = settings.weeklyDateFormat || 'date';
@@ -2224,7 +2257,15 @@ async function saveSettings() {
         usageAlerts: elements.usageAlertsToggle.checked,
         compactMode: isCompactMode,
         graphVisible: graphVisible,
-        expandedOpen: isExpanded
+        expandedOpen: isExpanded,
+        traySessionVisible: elements.traySessionToggle.checked,
+        trayWeeklyVisible: elements.trayWeeklyToggle.checked,
+        trayBgMode: elements.trayBgMode.value,
+        trayBgColor: elements.trayBgColor.value,
+        trayTextMode: elements.trayTextMode.value,
+        trayTextColor: elements.trayTextColor.value,
+        warnColor: elements.warnColor.value,
+        dangerColor: elements.dangerColor.value
     };
     await window.electronAPI.saveSettings(settings);
     window._cachedSettings = settings;

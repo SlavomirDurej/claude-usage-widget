@@ -343,6 +343,49 @@
                             <div class="settings-col"></div>
                         </div>
 
+                        <!-- Fork: tray icon visibility -->
+                        <div class="settings-row-2col" id="trayIconsRow">
+                            <div class="settings-col">
+                                <span class="settings-row-label">Tray: 5h session</span>
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="traySessionToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                            </div>
+                            <div class="settings-col settings-col-wide-label">
+                                <span class="settings-row-label">Tray: Weekly</span>
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="trayWeeklyToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- Fork: tray background + text color -->
+                        <div class="settings-row-2col" id="trayStyleRow">
+                            <div class="settings-col">
+                                <span class="settings-row-label">Tray background</span>
+                                <div class="tray-style-group">
+                                    <select id="trayBgMode" class="settings-select">
+                                        <option value="auto">Auto</option>
+                                        <option value="none">None</option>
+                                        <option value="custom">Custom</option>
+                                    </select>
+                                    <input type="color" id="trayBgColor" class="tray-color" value="#3b82f6">
+                                </div>
+                            </div>
+                            <div class="settings-col">
+                                <span class="settings-row-label">Tray text</span>
+                                <div class="tray-style-group">
+                                    <select id="trayTextMode" class="settings-select">
+                                        <option value="auto">Auto</option>
+                                        <option value="custom">Custom</option>
+                                    </select>
+                                    <input type="color" id="trayTextColor" class="tray-color" value="#ffffff">
+                                </div>
+                            </div>
+                        </div>
+
                         <!-- Row 6: time format + warn thresholds -->
                         <div class="settings-row-2col">
                             <div class="settings-col">
@@ -356,12 +399,12 @@
                                 <span class="settings-row-label">Warn at</span>
                                 <div class="threshold-group">
                                     <label class="threshold-label">
-                                        <span class="threshold-dot warning-dot"></span>
+                                        <input type="color" id="warnColor" class="threshold-color" value="#f59e0b" title="Warn color (tray &amp; taskbar)">
                                         <input type="number" id="warnThreshold" class="threshold-input" min="1" max="99" value="75">
                                         <span class="threshold-pct">%</span>
                                     </label>
                                     <label class="threshold-label">
-                                        <span class="threshold-dot danger-dot"></span>
+                                        <input type="color" id="dangerColor" class="threshold-color" value="#ef4444" title="Danger color (tray &amp; taskbar)">
                                         <input type="number" id="dangerThreshold" class="threshold-input" min="1" max="99" value="90">
                                         <span class="threshold-pct">%</span>
                                     </label>

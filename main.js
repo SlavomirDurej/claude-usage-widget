@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, session, shell, Notification, safeStorage, nativeImage, screen, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, session, shell, Notification, safeStorage, nativeImage, screen, powerMonitor, nativeTheme } = require('electron');
 
 // Linux/Wayland: force Xwayland compat mode so the second system tray icon
 // (weekly) renders — Electron only gives the *first* Tray() instance real
@@ -630,16 +630,93 @@ function createMainWindow() {
   }
 }
 
+// --- Tray/taskbar appearance (fork: thinkquattro) ---
+const DEFAULT_WARN_COLOR = '#f59e0b';
+const DEFAULT_DANGER_COLOR = '#ef4444';
+const TRAY_DARK_TEXT = { r: 20, g: 20, b: 20 };
+const TRAY_LIGHT_TEXT = { r: 255, g: 255, b: 255 };
+
+function hexToRgb(hex, fallback) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return fallback ? hexToRgb(fallback) : { r: 255, g: 255, b: 255 };
+  const n = parseInt(m[1], 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+function getTrayAppearance() {
+  return {
+    sessionVisible: store.get('settings.traySessionVisible', true) !== false,
+    weeklyVisible: store.get('settings.trayWeeklyVisible', true) !== false,
+    bgMode: store.get('settings.trayBgMode', 'auto'),
+    bgColor: store.get('settings.trayBgColor', '#3b82f6'),
+    textMode: store.get('settings.trayTextMode', 'auto'),
+    textColor: store.get('settings.trayTextColor', '#ffffff'),
+    warnColor: hexToRgb(store.get('settings.warnColor', DEFAULT_WARN_COLOR), DEFAULT_WARN_COLOR),
+    dangerColor: hexToRgb(store.get('settings.dangerColor', DEFAULT_DANGER_COLOR), DEFAULT_DANGER_COLOR)
+  };
+}
+
+// Windows keeps the taskbar theme (SystemUsesLightTheme) separate from the
+// app theme (AppsUseLightTheme, which is what nativeTheme reports).
+let taskbarIsLight = false;
+function refreshTaskbarTheme(onChange) {
+  if (process.platform !== 'win32') return;
+  const { execFile } = require('child_process');
+  execFile('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize', '/v', 'SystemUsesLightTheme'],
+    { windowsHide: true }, (err, stdout) => {
+      if (err) return;
+      const light = /SystemUsesLightTheme\s+REG_DWORD\s+0x0*1\b/i.test(stdout);
+      if (light !== taskbarIsLight) {
+        taskbarIsLight = light;
+        logger.debugLog(`Taskbar theme: ${light ? 'light' : 'dark'}`);
+        if (onChange) onChange();
+      }
+    });
+}
+
+function relativeLuminance(c) {
+  const ch = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b);
+}
+
+function usageLevel(percent, warnThreshold, dangerThreshold) {
+  if (percent >= dangerThreshold) return 'danger';
+  if (percent >= warnThreshold) return 'warn';
+  return 'normal';
+}
+
+/**
+ * Resolve background (null = transparent) and text color for one tray badge.
+ * Background None: warn/danger tint the digits instead of the badge.
+ */
+function resolveTrayStyle(percent, isSession, warnThreshold, dangerThreshold, ap = getTrayAppearance()) {
+  const level = percent >= 99 ? 'danger' : usageLevel(percent, warnThreshold, dangerThreshold);
+  const levelColor = level === 'danger' ? ap.dangerColor : level === 'warn' ? ap.warnColor : null;
+  const customText = ap.textMode === 'custom' ? hexToRgb(ap.textColor, '#ffffff') : null;
+
+  if (ap.bgMode === 'none') {
+    const text = levelColor || customText || (taskbarIsLight ? TRAY_DARK_TEXT : TRAY_LIGHT_TEXT);
+    return { bg: null, text };
+  }
+  let bg = levelColor;
+  if (!bg) {
+    bg = ap.bgMode === 'custom'
+      ? hexToRgb(ap.bgColor, '#3b82f6')
+      : getBackgroundColor(percent, isSession, warnThreshold, dangerThreshold);
+  }
+  const text = customText || (relativeLuminance(bg) > 0.6 ? TRAY_DARK_TEXT : TRAY_LIGHT_TEXT);
+  return { bg, text };
+}
+
 /**
  * Determine background color based on thresholds
  */
 function getBackgroundColor(percent, isSession, warnThreshold, dangerThreshold) {
+  const ap = getTrayAppearance();
   if (percent >= dangerThreshold) {
-    // Red #ef4444
-    return { r: 239, g: 68, b: 68 };
+    return ap.dangerColor;
   } else if (percent >= warnThreshold) {
-    // Amber/Orange #f59e0b
-    return { r: 245, g: 158, b: 11 };
+    return ap.warnColor;
   } else {
     // Default colors
     if (isSession) {
@@ -857,7 +934,7 @@ function drawChar(buffer, width, height, char, x, y, color, useNarrow = false) {
  * @param {object} bgColor - Background color {r, g, b}
  * @returns {NativeImage} Generated tray icon
  */
-function generatePercentageIcon(percent, bgColor) {
+function generatePercentageIcon(percent, bgColor, textColor) {
   const width = 20;  // Back to 20x20
   const height = 20;
   const buffer = Buffer.alloc(width * height * 4);
@@ -866,6 +943,7 @@ function generatePercentageIcon(percent, bgColor) {
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const offset = (y * width + x) * 4;
+      if (!bgColor) continue; // transparent background (buffer is zero-filled)
       buffer[offset] = bgColor.b;
       buffer[offset + 1] = bgColor.g;
       buffer[offset + 2] = bgColor.r;
@@ -873,9 +951,8 @@ function generatePercentageIcon(percent, bgColor) {
     }
   }
   
-  // Draw white text
   const percentText = Math.round(percent).toString();
-  const textColor = { r: 255, g: 255, b: 255, a: 255 };
+  textColor = { ...(textColor || TRAY_LIGHT_TEXT), a: 255 };
   
   // Use narrow font for 3-digit numbers (100%)
   const useNarrow = percentText.length >= 3;
@@ -899,15 +976,16 @@ function generatePercentageIcon(percent, bgColor) {
  * Generate a Red X icon for 99-100% usage (maxed out)
  * @returns {NativeImage} Generated red X tray icon
  */
-function generateRedXIcon() {
+function generateRedXIcon(bgColor, xColor) {
   const width = 20;
   const height = 20;
   const buffer = Buffer.alloc(width * height * 4);
   
-  // Red background
-  const red = { r: 220, g: 53, b: 69 }; // #dc3545
+  // Background: danger color, or transparent when bgColor === null
+  const red = bgColor === undefined ? getTrayAppearance().dangerColor : bgColor;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
+      if (!red) continue;
       const offset = (y * width + x) * 4;
       buffer[offset] = red.b;
       buffer[offset + 1] = red.g;
@@ -916,8 +994,8 @@ function generateRedXIcon() {
     }
   }
   
-  // Draw white X (2 pixel thick lines)
-  const white = { r: 255, g: 255, b: 255, a: 255 };
+  // Draw X (2 pixel thick lines)
+  const white = { ...(xColor || TRAY_LIGHT_TEXT), a: 255 };
   
   // Diagonal line from top-left to bottom-right
   for (let i = 0; i < 11; i++) {
@@ -1101,7 +1179,7 @@ function generateTaskbarIcon(sessionPercent, weeklyPercent, warnThreshold, dange
   const size = TASKBAR_ICON_SIZE;
   const panelWidth = size / 2;
   const buffer = Buffer.alloc(size * size * 4);
-  const maxedColor = { r: 220, g: 53, b: 69 }; // #dc3545, same red as the tray X
+  const maxedColor = getTrayAppearance().dangerColor; // same as the tray X
 
   const sessionColor = sessionPercent >= 99
     ? maxedColor
@@ -1178,7 +1256,8 @@ function updateTaskbarIcon(usageData) {
 
   // Thresholds affect the drawn color, so they're part of the key too -
   // otherwise a threshold change with unchanged percentages would be missed.
-  const iconKey = `${sessionPercent}|${weeklyPercent}|${warnThreshold}|${dangerThreshold}`;
+  const ap = getTrayAppearance();
+  const iconKey = `${sessionPercent}|${weeklyPercent}|${warnThreshold}|${dangerThreshold}|${JSON.stringify(ap.warnColor)}|${JSON.stringify(ap.dangerColor)}`;
   if (iconKey === currentTaskbarIconKey) {
     logger.debugLog(`Skipping taskbar icon redraw, unchanged: ${iconKey}`);
     return;
@@ -1201,24 +1280,35 @@ function createTray() {
     return;
   }
 
-  // Rebuild from a clean state if only one of the two stats tray icons survived.
-  const hasSessionTray = sessionTray && !sessionTray.isDestroyed();
-  const hasWeeklyTray = weeklyTray && !weeklyTray.isDestroyed();
-  if (hasSessionTray && hasWeeklyTray) return;
+  // Which icons are wanted. When both are switched off, the session slot is
+  // kept with the static app icon as the only way back into a hidden window.
+  const ap = getTrayAppearance();
+  const wantWeekly = ap.weeklyVisible;
+  const wantSession = ap.sessionVisible || !wantWeekly;
+
+  // Rebuild from a clean state when the live set differs from the wanted set
+  // (keeps left-to-right order: weekly, then session).
+  const hasSessionTray = !!(sessionTray && !sessionTray.isDestroyed());
+  const hasWeeklyTray = !!(weeklyTray && !weeklyTray.isDestroyed());
+  if (hasSessionTray === wantSession && hasWeeklyTray === wantWeekly) return;
   if (hasSessionTray || hasWeeklyTray) destroyTrayIcons();
 
   try {
     const staticIconPath = path.join(__dirname, process.platform === 'darwin' ? 'assets/tray-icon-mac.png' : process.platform === 'linux' ? 'assets/tray-icon-linux.png' : 'assets/tray-icon.png');
     
     // Create Weekly tray icon FIRST (left position, blue)
-    weeklyTray = new Tray(staticIconPath);
-    weeklyTray.setToolTip(profileName ? `Weekly Usage — ${profileName}` : 'Weekly Usage');
+    if (wantWeekly) {
+      weeklyTray = new Tray(staticIconPath);
+      weeklyTray.setToolTip(profileName ? `Weekly Usage — ${profileName}` : 'Weekly Usage');
+    }
 
     // Create Session tray icon SECOND (right position, purple)
-    sessionTray = new Tray(staticIconPath);
-    sessionTray.setToolTip(profileName ? `Session Usage — ${profileName}` : 'Session Usage');
+    if (wantSession) {
+      sessionTray = new Tray(staticIconPath);
+      sessionTray.setToolTip(profileName ? `Session Usage — ${profileName}` : (ap.sessionVisible ? 'Session Usage' : 'Claude Usage'));
+    }
 
-    logger.log('Tray created (session + weekly icons)');
+    logger.log(`Tray created (session: ${wantSession}, weekly: ${wantWeekly})`);
 
     const contextMenu = Menu.buildFromTemplate([
       {
@@ -1279,25 +1369,18 @@ function createTray() {
       }
     ]);
 
-    sessionTray.setContextMenu(contextMenu);
-    weeklyTray.setContextMenu(contextMenu);
-
-    // Click handlers - swapped order
-        weeklyTray.on('click', () => {
+    const onTrayClick = () => {
       if (isMainWindowShownOnScreen()) {
         mainWindow.hide();
       } else {
         showMainWindowSmart();
       }
-    });
-    
-        sessionTray.on('click', () => {
-      if (isMainWindowShownOnScreen()) {
-        mainWindow.hide();
-      } else {
-        showMainWindowSmart();
-      }
-    });
+    };
+    for (const tray of [weeklyTray, sessionTray]) {
+      if (!tray) continue;
+      tray.setContextMenu(contextMenu);
+      tray.on('click', onTrayClick);
+    }
   } catch (error) {
     console.error('Failed to create tray:', error);
     logger.debugLog(`Failed to create tray: ${error.message}`);
@@ -1398,10 +1481,9 @@ function updateTrayIcon(usageData) {
     return;
   }
 
-  // Recreate tray icons if they were destroyed
-  if (!sessionTray || sessionTray.isDestroyed() || !weeklyTray || weeklyTray.isDestroyed()) {
-    createTray();
-  }
+  // Recreate/reshape tray icons to match the wanted set (no-op when it matches)
+  createTray();
+  const ap = getTrayAppearance();
 
   if ((!sessionTray || sessionTray.isDestroyed()) && (!weeklyTray || weeklyTray.isDestroyed())) return;
 
@@ -1419,11 +1501,11 @@ function updateTrayIcon(usageData) {
   try {
     // Generate Weekly icon (blue background) - LEFT position
     let weeklyIcon;
+    const weeklyStyle = resolveTrayStyle(weeklyPercent, false, warnThreshold, dangerThreshold, ap);
     if (weeklyPercent >= 99) {
-      weeklyIcon = generateRedXIcon();
+      weeklyIcon = generateRedXIcon(weeklyStyle.bg, weeklyStyle.bg ? null : weeklyStyle.text);
     } else {
-      const weeklyColor = getBackgroundColor(weeklyPercent, false, warnThreshold, dangerThreshold);
-      weeklyIcon = generatePercentageIcon(weeklyPercent, weeklyColor);
+      weeklyIcon = generatePercentageIcon(weeklyPercent, weeklyStyle.bg, weeklyStyle.text);
     }
     if (weeklyTray && !weeklyTray.isDestroyed()) {
       weeklyTray.setImage(weeklyIcon);
@@ -1437,13 +1519,14 @@ function updateTrayIcon(usageData) {
     
     // Generate Session icon (purple background) - RIGHT position
     let sessionIcon;
+    const sessionStyle = resolveTrayStyle(sessionPercent, true, warnThreshold, dangerThreshold, ap);
     if (sessionPercent >= 99) {
-      sessionIcon = generateRedXIcon();
+      sessionIcon = generateRedXIcon(sessionStyle.bg, sessionStyle.bg ? null : sessionStyle.text);
     } else {
-      const sessionColor = getBackgroundColor(sessionPercent, true, warnThreshold, dangerThreshold);
-      sessionIcon = generatePercentageIcon(sessionPercent, sessionColor);
+      sessionIcon = generatePercentageIcon(sessionPercent, sessionStyle.bg, sessionStyle.text);
     }
-    if (sessionTray && !sessionTray.isDestroyed()) {
+    // Session slot kept only as the static fallback icon: leave it alone.
+    if (ap.sessionVisible && sessionTray && !sessionTray.isDestroyed()) {
       sessionTray.setImage(sessionIcon);
       let sessionTooltip = profileName ? `${profileName} — Session: ${Math.round(sessionPercent)}%` : `Session: ${Math.round(sessionPercent)}%`;
       const sessionResetTime = formatResetTime(sessionResetsAt, timeFormat, false);
@@ -1726,7 +1809,15 @@ ipcMain.handle('get-settings', () => {
     expandedOpen: store.get('settings.expandedOpen', false),
     compactSpendOpen: store.get('settings.compactSpendOpen', false),
     showTrayStats: store.get('settings.showTrayStats', false),
-    showTaskbarStats: store.get('settings.showTaskbarStats', false)
+    showTaskbarStats: store.get('settings.showTaskbarStats', false),
+    traySessionVisible: store.get('settings.traySessionVisible', true),
+    trayWeeklyVisible: store.get('settings.trayWeeklyVisible', true),
+    trayBgMode: store.get('settings.trayBgMode', 'auto'),
+    trayBgColor: store.get('settings.trayBgColor', '#3b82f6'),
+    trayTextMode: store.get('settings.trayTextMode', 'auto'),
+    trayTextColor: store.get('settings.trayTextColor', '#ffffff'),
+    warnColor: store.get('settings.warnColor', DEFAULT_WARN_COLOR),
+    dangerColor: store.get('settings.dangerColor', DEFAULT_DANGER_COLOR)
   };
 });
 
@@ -1759,6 +1850,11 @@ ipcMain.handle('save-settings', async (event, settings) => {
   }
   store.set('settings.showTrayStats', settings.showTrayStats);
   store.set('settings.showTaskbarStats', settings.showTaskbarStats);
+  // Fork settings: guarded so cached settings objects without them don't wipe them.
+  for (const key of ['traySessionVisible', 'trayWeeklyVisible', 'trayBgMode', 'trayBgColor',
+    'trayTextMode', 'trayTextColor', 'warnColor', 'dangerColor']) {
+    if (settings[key] !== undefined) store.set(`settings.${key}`, settings[key]);
+  }
 
   const isPortable = process.platform === 'win32' && !!process.env.PORTABLE_EXECUTABLE_FILE;
 
@@ -2380,6 +2476,13 @@ app.whenReady().then(async () => {
 
   createMainWindow();
   sessionStarter.start();
+  // Redraw tray badges when the taskbar switches between light and dark.
+  const redrawForTaskbarTheme = () => {
+    const data = store.get('latestUsageData');
+    if (data && store.get('settings.showTrayStats', false)) updateTrayIcon(data);
+  };
+  refreshTaskbarTheme(redrawForTaskbarTheme);
+  nativeTheme.on('updated', () => refreshTaskbarTheme(redrawForTaskbarTheme));
   powerMonitor.on('resume', () => sessionStarter.tick().catch(() => {}));
   // Avoid creating temporary tray icons during startup when tray stats are disabled.
   if (store.get('settings.showTrayStats', false)) {

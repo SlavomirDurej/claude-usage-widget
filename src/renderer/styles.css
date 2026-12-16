@@ -1830,3 +1830,39 @@ body.theme-light .compact-pct {
 }
 
 #settingsOverlay .settings-header, #settingsOverlay .settings-footer { flex-shrink: 0; }
+
+/* ── Fork: tray appearance controls ─────────────────────────── */
+.threshold-color,
+.tray-color {
+    -webkit-appearance: none;
+    appearance: none;
+    padding: 0;
+    border: 1px solid rgba(255,255,255,0.25);
+    background: none;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.threshold-color {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+}
+.tray-color {
+    width: 20px;
+    height: 18px;
+    border-radius: 4px;
+}
+.threshold-color::-webkit-color-swatch-wrapper,
+.tray-color::-webkit-color-swatch-wrapper { padding: 0; }
+.threshold-color::-webkit-color-swatch,
+.tray-color::-webkit-color-swatch { border: none; border-radius: inherit; }
+body.theme-light .threshold-color,
+body.theme-light .tray-color { border-color: rgba(0,0,0,0.2); }
+.tray-style-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.tray-color:disabled { opacity: 0.3; cursor: default; }
+#trayIconsRow.settings-col-disabled,
+#trayStyleRow.settings-col-disabled { opacity: 0.45; pointer-events: none; }
